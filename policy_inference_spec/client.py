@@ -223,9 +223,9 @@ class RemotePolicyClient:
         return None
 
     async def _raise_if_service_restarted(self, exc: websockets.ConnectionClosedError) -> None:
+        await self._close_ws()
         if self._close_code(exc) != 1012:
             raise exc
-        await self._close_ws()
         raise InferenceServiceRestartedError("Inference service restarted during prediction") from exc
 
     async def supports_server_feature(self, feature: str | ServerFeature) -> bool:
