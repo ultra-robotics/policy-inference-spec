@@ -167,6 +167,35 @@ class RemotePolicyClient:
             adapted[key] = field.data
         return adapted
 
+    def _drop_unsupported_commanded_qpos(self, wire_frame: dict[str, Any]) -> dict[str, Any]:
+        assert self._server_config is not None
+        if self._server_config.supports(ServerFeature.COMMANDED_QPOS):
+            return wire_frame
+        adapted = wire_frame
+        if COMMANDED_QPOS_KEY in adapted:
+            LOGGER.warning(
+                "Dropping %s because server does not advertise %s support",
+                COMMANDED_QPOS_KEY,
+                ServerFeature.COMMANDED_QPOS,
+            )
+            adapted = dict(adapted)
+            del adapted[COMMANDED_QPOS_KEY]
+        history = adapted.get(OBSERVATION_HISTORY_KEY)
+        if isinstance(history, dict) and COMMANDED_QPOS_KEY in history:
+            LOGGER.warning(
+                "Dropping %s history because server does not advertise %s support",
+                COMMANDED_QPOS_KEY,
+                ServerFeature.COMMANDED_QPOS,
+            )
+            adapted = dict(adapted)
+            history = dict(history)
+            del history[COMMANDED_QPOS_KEY]
+            if history:
+                adapted[OBSERVATION_HISTORY_KEY] = history
+            else:
+                del adapted[OBSERVATION_HISTORY_KEY]
+        return adapted
+
     async def _ensure_ws(self) -> None:
         uri = self.predict_url
         if self._ws is not None and self._connected_url == uri:
@@ -262,6 +291,7 @@ class RemotePolicyClient:
             await self._ensure_ws()
             assert self._server_config is not None
             wire_frame = self._encode_wire_frame_images(wire_frame)
+            wire_frame = self._drop_unsupported_commanded_qpos(wire_frame)
             wire_frame[CHUNK_ID_KEY] = chunk_id
             if reward is not None:
                 if self._server_config.supports(ServerFeature.REWARDS):
@@ -360,6 +390,7 @@ class RemotePolicyClient:
                 f"server does not advertise {ServerFeature.HUMAN_INTERVENTIONS} support"
             )
             wire_frame = self._encode_wire_frame_images(wire_frame)
+            wire_frame = self._drop_unsupported_commanded_qpos(wire_frame)
             wire_frame[ENDPOINT_KEY] = ENDPOINT_INTERVENTION
             wire_frame[ACTION_KEY] = np.asarray(action_chunk_hd, dtype=np.float32)
             if task is not None:

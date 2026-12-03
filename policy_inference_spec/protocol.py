@@ -85,6 +85,7 @@ ProtocolPayload: TypeAlias = dict[str, ProtocolValue]
 class ServerFeature(StrEnum):
     REWARDS = "rewards"
     HUMAN_INTERVENTIONS = "human_interventions"
+    COMMANDED_QPOS = "commanded_qpos"
 
 
 def _normalize_server_features(features: Iterable[str | ServerFeature]) -> tuple[str, ...]:

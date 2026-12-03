@@ -177,9 +177,11 @@ The server sends the first frame. `ServerHandshake.from_payload()` accepts:
 - `n_external_cameras`: optional `int`, default `1`
 - `server_features`: optional `list[str]`, default `[]`
 
-`ServerHandshake.supports()` currently matters for one feature enum value:
+`ServerHandshake.supports()` currently matters for these feature enum values:
 
 - `ServerFeature.REWARDS` / `"rewards"`
+- `ServerFeature.COMMANDED_QPOS` / `"commanded_qpos"`
+- `ServerFeature.HUMAN_INTERVENTIONS` / `"human_interventions"`
 
 ### Current hardware model
 
@@ -217,7 +219,7 @@ Current validation rules:
 
 Optional request fields:
 
-- `observation/commanded_qpos`: floating 1-D `numpy.ndarray` shaped `(25,)`. Current commanded joint positions in the Gen2 action layout (`left_arm 7 + left_ee 1 + right_arm 7 + right_ee 1 + chest 6 + neck 3`). Distinct from measured `observation/state`. May be omitted by older clients.
+- `observation/commanded_qpos`: floating 1-D `numpy.ndarray` shaped `(25,)`. Current commanded joint positions in the Gen2 action layout (`left_arm 7 + left_ee 1 + right_arm 7 + right_ee 1 + chest 6 + neck 3`). Distinct from measured `observation/state`. Clients should only send it when the server handshake advertises `"commanded_qpos"`; `RemotePolicyClient` drops the key (and any history entry) otherwise so older servers keep working.
 - `observation/images/table_view_image`: optional station hardware camera. JPEG `bytes` or `numpy.ndarray`. May be omitted when the station has no table-view cam.
 - `action_prefix`: floating 2-D `numpy.ndarray` shaped `(prefix_steps, 25)`. It carries only real prefix actions; clients must not pad it to the full policy horizon.
 - `prefix_change_start`: non-negative `int`. Required when `action_prefix` is present. In replay tooling this defaults to `--action-prefix-steps` unless `--prefix-change-start` is set.
@@ -261,6 +263,7 @@ Optional response fields:
 
 - `RemotePolicyClient.predict(..., reward=<float>, done=True, done_reason=<str>)` includes scalar rewards and terminal markers in the inference request when the server handshake advertises `"rewards"`.
 - If reward support is not advertised, the client logs a warning and drops the reward.
+- If `observation/commanded_qpos` is present but the server does not advertise `"commanded_qpos"`, the client logs a warning and drops it (including from `observation/history`).
 - `ENDPOINT_DONE` and `ENDPOINT_TELEMETRY` constants exist, and `server.minimal` replies to both with `{"status": "ok"}`.
 - `ENDPOINT_DONE` marks the current episode as done on the server (it does not reset any gym environment); `RemotePolicyClient.mark_episode_done(done_reason)` sends it over the live connection.
 - There is no dedicated telemetry client helper in this package.

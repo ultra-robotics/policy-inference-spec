@@ -124,13 +124,14 @@ def test_server_handshake_round_trip_preserves_server_features() -> None:
     handshake = ServerHandshake(
         camera_names=("images/main_image", "images/left_wrist_image"),
         image_resolution=(360, 640),
-        server_features=(ServerFeature.REWARDS.value,),
+        server_features=(ServerFeature.REWARDS.value, ServerFeature.COMMANDED_QPOS.value),
     )
 
     decoded = ServerHandshake.from_payload(handshake.to_payload())
 
     assert decoded == handshake
     assert decoded.supports(ServerFeature.REWARDS)
+    assert decoded.supports(ServerFeature.COMMANDED_QPOS)
 
 
 def test_validate_wire_inference_request_frame_accepts_optional_table_view_image() -> None:
