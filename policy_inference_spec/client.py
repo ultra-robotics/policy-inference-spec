@@ -28,6 +28,7 @@ from policy_inference_spec.hardware_model import (
 from policy_inference_spec.protocol import (
     ACTION_KEY,
     CHUNK_ID_KEY,
+    COMMANDED_QPOS_KEY,
     DONE_KEY,
     DONE_REASON_KEY,
     ENDPOINT_DONE,
@@ -35,6 +36,8 @@ from policy_inference_spec.protocol import (
     ENDPOINT_KEY,
     INFERENCE_TIME_KEY,
     JOINT_STATE_KEY,
+    OBSERVATION_ENV_KEY,
+    OBSERVATION_HIDDEN_KEY,
     OBSERVATION_HISTORY_KEY,
     OBSERVATION_HISTORY_VALUES_KEY,
     PREV_SKIPPED_ACTION_START_KEY,
@@ -45,6 +48,15 @@ from policy_inference_spec.protocol import (
     TASK_KEY,
     ServerFeature,
     ServerHandshake,
+)
+
+_NON_IMAGE_OBSERVATION_KEYS = frozenset(
+    {
+        JOINT_STATE_KEY,
+        COMMANDED_QPOS_KEY,
+        OBSERVATION_ENV_KEY,
+        OBSERVATION_HIDDEN_KEY,
+    }
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -135,7 +147,7 @@ class RemotePolicyClient:
                 assert isinstance(value, dict), f"{OBSERVATION_HISTORY_KEY} must be dict"
                 history = {feature_key: dict(sequence) for feature_key, sequence in value.items()}
                 for feature_key, sequence in history.items():
-                    if feature_key == JOINT_STATE_KEY:
+                    if feature_key in _NON_IMAGE_OBSERVATION_KEYS:
                         continue
                     values = sequence[OBSERVATION_HISTORY_VALUES_KEY]
                     assert isinstance(values, list), f"{OBSERVATION_HISTORY_KEY}[{feature_key!r}] values must be list"
@@ -147,7 +159,7 @@ class RemotePolicyClient:
                     ]
                 adapted[key] = history
                 continue
-            if not key.startswith("observation/") or key == JOINT_STATE_KEY or isinstance(value, bytes):
+            if not key.startswith("observation/") or key in _NON_IMAGE_OBSERVATION_KEYS or isinstance(value, bytes):
                 continue
             image = _wire_image_to_hwc_uint8(value)
             field = encode_image(image, jpeg_quality=75)

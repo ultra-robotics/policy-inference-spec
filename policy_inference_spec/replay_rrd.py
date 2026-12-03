@@ -25,6 +25,7 @@ from policy_inference_spec.feature_engineering import (
 )
 from policy_inference_spec.protocol import (
     ACTION_PREFIX_KEY,
+    COMMANDED_QPOS_KEY,
     DEFAULT_INFERENCE_SERVER_PORT,
     JOINT_STATE_KEY,
     MODEL_ID_KEY,
@@ -225,10 +226,16 @@ async def predict_sample(
         assert isinstance(value, np.ndarray), f"Expected ndarray for {key}, got {type(value)}"
         arrays[key] = value
     processed_sample = feature_bundle.preprocess(arrays)
+    actions = processed_sample["action"]
+    assert actions.ndim == 2 and actions.shape[0] > 0, (
+        f"Expected action array shaped (horizon, action_dim), got {actions.shape}"
+    )
+    commanded_qpos = np.asarray(actions[0], dtype=np.float32)
     async with RemotePolicyClient(predict_url) as inference_client:
         return await inference_client.predict(
             {
                 JOINT_STATE_KEY: processed_sample["observation.state"],
+                COMMANDED_QPOS_KEY: commanded_qpos,
                 TASK_KEY: task,
                 SUBTASK_KEY: subtask,
                 MODEL_ID_KEY: policy_id,

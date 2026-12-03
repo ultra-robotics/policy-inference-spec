@@ -89,6 +89,7 @@ Core package exports from `policy_inference_spec`:
 
 ```python
 from policy_inference_spec import (
+    COMMANDED_QPOS_KEY,
     DEFAULT_HARDWARE_MODEL,
     DEFAULT_PREDICT_URL,
     RemotePolicyClient,
@@ -216,6 +217,7 @@ Current validation rules:
 
 Optional request fields:
 
+- `observation/commanded_qpos`: floating 1-D `numpy.ndarray` shaped `(25,)`. Current commanded joint positions in the Gen2 action layout (`left_arm 7 + left_ee 1 + right_arm 7 + right_ee 1 + chest 6 + neck 3`). Distinct from measured `observation/state`. May be omitted by older clients.
 - `observation/images/table_view_image`: optional station hardware camera. JPEG `bytes` or `numpy.ndarray`. May be omitted when the station has no table-view cam.
 - `action_prefix`: floating 2-D `numpy.ndarray` shaped `(prefix_steps, 25)`. It carries only real prefix actions; clients must not pad it to the full policy horizon.
 - `prefix_change_start`: non-negative `int`. Required when `action_prefix` is present. In replay tooling this defaults to `--action-prefix-steps` unless `--prefix-change-start` is set.
