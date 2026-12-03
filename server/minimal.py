@@ -134,12 +134,18 @@ async def handle_inference_connection(
         await connection.send(serialize_to_msgpack(resp))
 
 
+DEFAULT_SERVER_FEATURES: tuple[ServerFeature, ...] = (
+    ServerFeature.REWARDS,
+    ServerFeature.COMMANDED_QPOS,
+)
+
+
 @asynccontextmanager
 async def run_example_server(
     host: str = "127.0.0.1",
     port: int = 0,
     action_horizon: int = DEFAULT_ACTION_HORIZON,
-    *, server_features: Iterable[str | ServerFeature] = (ServerFeature.REWARDS,)
+    *, server_features: Iterable[str | ServerFeature] = DEFAULT_SERVER_FEATURES,
 ) -> AsyncIterator[str]:
     async def handler(connection: ServerConnection) -> None:
         await handle_inference_connection(
@@ -174,8 +180,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def _cli_server_features(no_rewards: bool) -> tuple[ServerFeature, ...]:
     if no_rewards:
-        return ()
-    return (ServerFeature.REWARDS,)
+        return (ServerFeature.COMMANDED_QPOS,)
+    return DEFAULT_SERVER_FEATURES
 
 
 async def _run_cli(argv: Sequence[str] | None = None) -> int:

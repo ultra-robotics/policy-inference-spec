@@ -12,6 +12,8 @@ DEFAULT_INFERENCE_SERVER_PORT = 18090
 
 # Observation payload keys
 JOINT_STATE_KEY = "observation/state"
+# Optional commanded joint positions in the Gen2 action layout (action_dim,).
+COMMANDED_QPOS_KEY = "observation/commanded_qpos"
 OBSERVATION_HIDDEN_KEY = "observation/hidden"
 OBSERVATION_ENV_KEY = "observation/env"
 OBSERVATION_HISTORY_KEY = "observation/history"
@@ -83,6 +85,7 @@ ProtocolPayload: TypeAlias = dict[str, ProtocolValue]
 class ServerFeature(StrEnum):
     REWARDS = "rewards"
     HUMAN_INTERVENTIONS = "human_interventions"
+    COMMANDED_QPOS = "commanded_qpos"
 
 
 def _normalize_server_features(features: Iterable[str | ServerFeature]) -> tuple[str, ...]:
@@ -207,6 +210,7 @@ __all__ = [
     "INFERENCE_TIME_KEY",
     "InferenceMetadataValue",
     "JOINT_STATE_KEY",
+    "COMMANDED_QPOS_KEY",
     "OBSERVATION_HISTORY_KEY",
     "OBSERVATION_HISTORY_TIMESTAMPS_KEY",
     "OBSERVATION_HISTORY_VALUES_KEY",

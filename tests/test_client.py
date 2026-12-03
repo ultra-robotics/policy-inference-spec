@@ -25,6 +25,7 @@ from policy_inference_spec.codec import deserialize_from_msgpack, serialize_to_m
 from policy_inference_spec.protocol import (
     ACTION_KEY,
     ACTION_PREFIX_KEY,
+    COMMANDED_QPOS_KEY,
     CONDITIONING_METADATA_KEY,
     DONE_KEY,
     DONE_REASON_KEY,
@@ -67,8 +68,16 @@ def _valid_wire_frame() -> dict[str, Any]:
     return frame
 
 
-def _server_handshake_payload(*, rewards_enabled: bool = False) -> dict[str, Any]:
-    features = (ServerFeature.REWARDS,) if rewards_enabled else ()
+def _server_handshake_payload(
+    *,
+    rewards_enabled: bool = False,
+    commanded_qpos_enabled: bool = False,
+) -> dict[str, Any]:
+    features: list[ServerFeature] = []
+    if rewards_enabled:
+        features.append(ServerFeature.REWARDS)
+    if commanded_qpos_enabled:
+        features.append(ServerFeature.COMMANDED_QPOS)
     return server_handshake_for_hardware_model(
         DEFAULT_HARDWARE_MODEL,
         include_image_resolution=False,
@@ -189,6 +198,72 @@ async def test_predict_jpeg_encodes_images_inside_observation_history() -> None:
     assert isinstance(encoded_images, list)
     assert len(encoded_images) == 2
     assert all(isinstance(image, bytes) for image in encoded_images)
+
+
+@pytest.mark.asyncio
+async def test_predict_passes_through_commanded_qpos_without_jpeg_encoding() -> None:
+    cfg = serialize_to_msgpack(_server_handshake_payload(commanded_qpos_enabled=True))
+    resp = serialize_to_msgpack(
+        {
+            ACTION_KEY: np.zeros((1, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),
+            POLICY_ID_KEY: "policy-1",
+        }
+    )
+    ws_mock = MagicMock()
+    ws_mock.recv = AsyncMock(side_effect=[cfg, resp])
+    ws_mock.send = AsyncMock()
+    ws_mock.close = AsyncMock()
+
+    async def fake_connect(*_a: object, **_kw: object) -> MagicMock:
+        return ws_mock
+
+    commanded = np.arange(DEFAULT_HARDWARE_MODEL.action_dim, dtype=np.float32)
+    frame = _valid_wire_frame()
+    frame[COMMANDED_QPOS_KEY] = commanded
+    with patch("policy_inference_spec.client.websockets.connect", side_effect=fake_connect):
+        client = RemotePolicyClient("ws://127.0.0.1:9/ws")
+        await client.predict(frame)
+        await client.aclose()
+
+    await_args = ws_mock.send.await_args
+    assert await_args is not None
+    sent_payload = deserialize_from_msgpack(await_args.args[0])
+    assert isinstance(sent_payload[COMMANDED_QPOS_KEY], np.ndarray)
+    assert np.array_equal(sent_payload[COMMANDED_QPOS_KEY], commanded)
+
+
+@pytest.mark.asyncio
+async def test_predict_drops_commanded_qpos_when_server_does_not_advertise_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cfg = serialize_to_msgpack(_server_handshake_payload(commanded_qpos_enabled=False))
+    resp = serialize_to_msgpack(
+        {
+            ACTION_KEY: np.zeros((1, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),
+            POLICY_ID_KEY: "policy-1",
+        }
+    )
+    ws_mock = MagicMock()
+    ws_mock.recv = AsyncMock(side_effect=[cfg, resp])
+    ws_mock.send = AsyncMock()
+    ws_mock.close = AsyncMock()
+
+    async def fake_connect(*_a: object, **_kw: object) -> MagicMock:
+        return ws_mock
+
+    frame = _valid_wire_frame()
+    frame[COMMANDED_QPOS_KEY] = np.arange(DEFAULT_HARDWARE_MODEL.action_dim, dtype=np.float32)
+    with patch("policy_inference_spec.client.websockets.connect", side_effect=fake_connect):
+        client = RemotePolicyClient("ws://127.0.0.1:9/ws")
+        with caplog.at_level("WARNING", logger="policy_inference_spec.client"):
+            await client.predict(frame)
+        await client.aclose()
+
+    await_args = ws_mock.send.await_args
+    assert await_args is not None
+    sent_payload = deserialize_from_msgpack(await_args.args[0])
+    assert COMMANDED_QPOS_KEY not in sent_payload
+    assert "Dropping observation/commanded_qpos because server does not advertise commanded_qpos support" in caplog.text
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ import simplejpeg
 
 from policy_inference_spec.client import RemotePolicyClient
 from policy_inference_spec.hardware_model import DEFAULT_HARDWARE_MODEL
-from policy_inference_spec.protocol import JOINT_STATE_KEY, MODEL_ID_KEY, SUBTASK_KEY, TASK_KEY
+from policy_inference_spec.protocol import COMMANDED_QPOS_KEY, JOINT_STATE_KEY, MODEL_ID_KEY, SUBTASK_KEY, TASK_KEY
 from server.minimal import run_example_server
 
 
@@ -22,6 +22,7 @@ def _random_predict_frame() -> dict[str, object]:
     height, width = DEFAULT_HARDWARE_MODEL.image_resolution
     frame: dict[str, object] = {
         JOINT_STATE_KEY: rng.standard_normal(DEFAULT_HARDWARE_MODEL.state_dim, dtype=np.float32),
+        COMMANDED_QPOS_KEY: rng.standard_normal(DEFAULT_HARDWARE_MODEL.action_dim, dtype=np.float32),
         TASK_KEY: "",
         SUBTASK_KEY: "",
         MODEL_ID_KEY: "",

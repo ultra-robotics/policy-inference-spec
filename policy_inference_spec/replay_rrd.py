@@ -25,6 +25,7 @@ from policy_inference_spec.feature_engineering import (
 )
 from policy_inference_spec.protocol import (
     ACTION_PREFIX_KEY,
+    COMMANDED_QPOS_KEY,
     DEFAULT_INFERENCE_SERVER_PORT,
     JOINT_STATE_KEY,
     MODEL_ID_KEY,
@@ -206,6 +207,30 @@ def _action_prefix_payload(
     }
 
 
+def commanded_qpos_from_sample(
+    feature_bundle: FeatureBundle,
+    sample: dict[str, np.ndarray | pd.Timestamp],
+) -> np.ndarray:
+    """Return the commanded qpos at the sample's observation time (action step 0)."""
+    parts: list[np.ndarray] = []
+    for feature in feature_bundle.actions:
+        action = sample[feature.name]
+        assert isinstance(action, np.ndarray), f"Expected ndarray for {feature.name}, got {type(action)}"
+        assert action.ndim >= 1 and action.shape[0] > 0, (
+            f"Expected non-empty action feature {feature.name}, got {action.shape}"
+        )
+        step = np.asarray(action[0], dtype=np.float32).reshape(-1)
+        assert step.shape == (feature.shape,), (
+            f"Expected {feature.name} step 0 shape {(feature.shape,)}, got {step.shape}"
+        )
+        parts.append(step)
+    commanded = np.concatenate(parts, dtype=np.float32)
+    assert commanded.shape == (feature_bundle.action_dim,), (
+        f"Expected commanded qpos shape {(feature_bundle.action_dim,)}, got {commanded.shape}"
+    )
+    return commanded
+
+
 async def predict_sample(
     feature_bundle: FeatureBundle,
     sample: dict[str, np.ndarray | pd.Timestamp],
@@ -215,6 +240,7 @@ async def predict_sample(
     subtask: str,
     action_prefix_steps: int = 0,
     prefix_change_start: int = 0,
+    commanded_qpos: np.ndarray | None = None,
 ) -> RemotePolicyPrediction:
     assert task, "task cannot be empty"
     assert subtask, "subtask cannot be empty"
@@ -225,19 +251,26 @@ async def predict_sample(
         assert isinstance(value, np.ndarray), f"Expected ndarray for {key}, got {type(value)}"
         arrays[key] = value
     processed_sample = feature_bundle.preprocess(arrays)
-    async with RemotePolicyClient(predict_url) as inference_client:
-        return await inference_client.predict(
-            {
-                JOINT_STATE_KEY: processed_sample["observation.state"],
-                TASK_KEY: task,
-                SUBTASK_KEY: subtask,
-                MODEL_ID_KEY: policy_id,
-                "observation/images/main_image": processed_sample["head"],
-                "observation/images/left_wrist_image": processed_sample["left_wrist"],
-                "observation/images/right_wrist_image": processed_sample["right_wrist"],
-                **_action_prefix_payload(processed_sample, action_prefix_steps, prefix_change_start),
-            }
+    request: dict[str, object] = {
+        JOINT_STATE_KEY: processed_sample["observation.state"],
+        TASK_KEY: task,
+        SUBTASK_KEY: subtask,
+        MODEL_ID_KEY: policy_id,
+        "observation/images/main_image": processed_sample["head"],
+        "observation/images/left_wrist_image": processed_sample["left_wrist"],
+        "observation/images/right_wrist_image": processed_sample["right_wrist"],
+        **_action_prefix_payload(processed_sample, action_prefix_steps, prefix_change_start),
+    }
+    # Use the command that was already in effect before this sample (previous sample's
+    # action), never this sample's own action[0] which is the prediction target.
+    if commanded_qpos is not None:
+        assert isinstance(commanded_qpos, np.ndarray), type(commanded_qpos)
+        assert commanded_qpos.shape == (feature_bundle.action_dim,), (
+            f"{COMMANDED_QPOS_KEY} must have shape {(feature_bundle.action_dim,)}, got {commanded_qpos.shape}"
         )
+        request[COMMANDED_QPOS_KEY] = np.asarray(commanded_qpos, dtype=np.float32)
+    async with RemotePolicyClient(predict_url) as inference_client:
+        return await inference_client.predict(request)
 
 
 def _stream_name(entity_path: str) -> str:
@@ -417,6 +450,7 @@ async def replay_recording(
     sample_generator = RerunReplayer(recording_path, feature_bundle, hz, prediction_hz)
     samples: list[dict[str, np.ndarray | pd.Timestamp]] = []
     prediction_tasks: list[asyncio.Task[RemotePolicyPrediction]] = []
+    previous_commanded_qpos: np.ndarray | None = None
     start_time = time.perf_counter()
     for index, sample in enumerate(sample_generator):
         if index >= max_samples:
@@ -433,9 +467,11 @@ async def replay_recording(
                     subtask,
                     action_prefix_steps=action_prefix_steps,
                     prefix_change_start=prefix_change_start,
+                    commanded_qpos=previous_commanded_qpos,
                 )
             )
         )
+        previous_commanded_qpos = commanded_qpos_from_sample(feature_bundle, sample)
         await asyncio.sleep(0)
 
     assert samples, f"No replay samples were produced from {recording_path}"
@@ -530,6 +566,7 @@ def main(
 __all__ = [
     "ReplaySummary",
     "RerunReplayer",
+    "commanded_qpos_from_sample",
     "log_to_rerun",
     "predict_sample",
     "replay_recording",
