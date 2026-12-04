@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from typing import Any, cast
 
 import numpy as np
 import pytest
 import simplejpeg
-from websockets.exceptions import ConnectionClosedError
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed, ConnectionClosedError, ConnectionClosedOK
 from websockets.frames import Close
 
 from policy_inference_spec.client import (
@@ -25,6 +27,7 @@ from policy_inference_spec.codec import deserialize_from_msgpack, serialize_to_m
 from policy_inference_spec.protocol import (
     ACTION_KEY,
     ACTION_PREFIX_KEY,
+    CHUNK_ID_KEY,
     CONDITIONING_METADATA_KEY,
     DONE_KEY,
     DONE_REASON_KEY,
@@ -613,3 +616,66 @@ async def test_predict_omits_reward_when_server_lacks_reward_support(caplog: pyt
     sent_payload = deserialize_from_msgpack(await_args.args[0])
     assert REWARD_KEY not in sent_payload
     assert "Dropping reward because server does not advertise rewards support" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("close_code", "expected_error"),
+    [(1011, ConnectionClosedError), (1000, ConnectionClosedOK)],
+)
+async def test_predict_reconnects_after_server_drops_connection(
+    close_code: int, expected_error: type[ConnectionClosed]
+) -> None:
+    connections = 0
+
+    async def handler(ws: ServerConnection) -> None:
+        nonlocal connections
+        connections += 1
+        await ws.send(serialize_to_msgpack(_server_handshake_payload()))
+        raw_request = await ws.recv()
+        assert isinstance(raw_request, bytes)
+        request = deserialize_from_msgpack(raw_request)
+        assert isinstance(request, dict)
+        if connections == 1:
+            await ws.close(code=close_code)
+            return
+        actions = np.zeros((4, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32)
+        await ws.send(serialize_to_msgpack({ACTION_KEY: actions, CHUNK_ID_KEY: request[CHUNK_ID_KEY]}))
+        await ws.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with RemotePolicyClient(f"ws://127.0.0.1:{port}/ws") as client:
+            with pytest.raises(expected_error):
+                await client.predict(_valid_wire_frame())
+            prediction = await asyncio.wait_for(client.predict(_valid_wire_frame()), timeout=5)
+
+    assert prediction.actions_d.shape == (4, DEFAULT_HARDWARE_MODEL.action_dim)
+    assert connections == 2
+
+
+async def test_mark_episode_done_after_clean_close_lets_next_predict_reconnect() -> None:
+    connections = 0
+
+    async def handler(ws: ServerConnection) -> None:
+        nonlocal connections
+        connections += 1
+        await ws.send(serialize_to_msgpack(_server_handshake_payload()))
+        async for raw_request in ws:
+            assert isinstance(raw_request, bytes)
+            request = deserialize_from_msgpack(raw_request)
+            assert isinstance(request, dict)
+            if request.get(ENDPOINT_KEY) == ENDPOINT_DONE:
+                await ws.close(code=1001)
+                return
+            actions = np.zeros((4, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32)
+            await ws.send(serialize_to_msgpack({ACTION_KEY: actions, CHUNK_ID_KEY: request[CHUNK_ID_KEY]}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with RemotePolicyClient(f"ws://127.0.0.1:{port}/ws") as client:
+            await asyncio.wait_for(client.predict(_valid_wire_frame()), timeout=5)
+            await asyncio.wait_for(client.mark_episode_done("robot_paused"), timeout=5)
+            prediction = await asyncio.wait_for(client.predict(_valid_wire_frame()), timeout=5)
+
+    assert prediction.actions_d.shape == (4, DEFAULT_HARDWARE_MODEL.action_dim)
+    assert connections == 2

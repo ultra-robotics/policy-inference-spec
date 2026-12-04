@@ -215,17 +215,17 @@ class RemotePolicyClient:
         self._log_latency_summary(now_s=now_s)
 
     @staticmethod
-    def _close_code(exc: websockets.ConnectionClosedError) -> int | None:
+    def _close_code(exc: websockets.ConnectionClosed) -> int | None:
         if exc.rcvd is not None:
             return exc.rcvd.code
         if exc.sent is not None:
             return exc.sent.code
         return None
 
-    async def _raise_if_service_restarted(self, exc: websockets.ConnectionClosedError) -> None:
+    async def _raise_if_service_restarted(self, exc: websockets.ConnectionClosed) -> None:
+        await self._close_ws()
         if self._close_code(exc) != 1012:
             raise exc
-        await self._close_ws()
         raise InferenceServiceRestartedError("Inference service restarted during prediction") from exc
 
     async def supports_server_feature(self, feature: str | ServerFeature) -> bool:
@@ -289,7 +289,7 @@ class RemotePolicyClient:
                         response_chunk_id,
                     )
             end_time_ns = time.time_ns()
-        except websockets.ConnectionClosedError as exc:
+        except websockets.ConnectionClosed as exc:
             await self._raise_if_service_restarted(exc)
 
         total_latency_ms = (end_time_ns - start_time_ns) / 1e6
@@ -367,7 +367,7 @@ class RemotePolicyClient:
                 assert self._ws is not None
                 await self._ws.send(payload)
                 response_raw = await self._ws.recv()
-        except websockets.ConnectionClosedError as exc:
+        except websockets.ConnectionClosed as exc:
             await self._raise_if_service_restarted(exc)
 
         if isinstance(response_raw, str):
@@ -395,8 +395,9 @@ class RemotePolicyClient:
                     serialize_to_msgpack({ENDPOINT_KEY: ENDPOINT_DONE, DONE_REASON_KEY: validated_done_reason})
                 )
                 await self._ws.recv()
-        except websockets.ConnectionClosedError as exc:
+        except websockets.ConnectionClosed as exc:
             LOGGER.warning("Failed to mark episode done; connection closed: %s", exc)
+            await self._close_ws()
 
 
 __all__ = [
