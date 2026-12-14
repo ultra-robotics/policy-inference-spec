@@ -617,14 +617,16 @@ async def test_predict_omits_reward_when_server_lacks_reward_support(caplog: pyt
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("inference_time", [{}, {INFERENCE_TIME_KEY: float("nan")}], ids=["omitted", "nan"])
 async def test_predict_without_inference_time_reports_server_latency_unknown(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, inference_time: dict[str, float]
 ) -> None:
     cfg = serialize_to_msgpack(_server_handshake_payload())
     resp = serialize_to_msgpack(
         {
             ACTION_KEY: np.zeros((1, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),
             POLICY_ID_KEY: "policy-1",
+            **inference_time,
         }
     )
     ws_mock = MagicMock()

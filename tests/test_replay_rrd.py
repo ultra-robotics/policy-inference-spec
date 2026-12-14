@@ -65,7 +65,6 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
         return RemotePolicyPrediction(
             actions_d=np.zeros((4, action_dim), dtype=np.float32),
             total_latency_ms=1.5,
-            server_latency_ms=None,
             policy_id=policy_id,
             chunk_id="test-chunk-id",
         )
@@ -274,7 +273,6 @@ async def test_predict_sample_adds_unpadded_action_prefix(monkeypatch: pytest.Mo
             return RemotePolicyPrediction(
                 actions_d=np.zeros((8, feature_bundle.action_dim), dtype=np.float32),
                 total_latency_ms=1.5,
-                server_latency_ms=None,
                 policy_id="policy-id",
                 chunk_id="test-chunk-id",
             )

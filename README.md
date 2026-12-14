@@ -251,7 +251,7 @@ Optional response fields:
 
 - `actions_d`
 - `total_latency_ms`
-- `server_latency_ms`: the response's `inference_time`, or `None` when the server did not report it
+- `server_latency_ms`: the response's `inference_time`, or `None` when the server omitted it or sent a non-finite value
 - `policy_id`
 - `rl_enabled`
 - `q_value`

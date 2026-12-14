@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -77,11 +78,11 @@ def _wire_image_to_hwc_uint8(value: Any) -> npt.NDArray[np.uint8]:
 class RemotePolicyPrediction:
     actions_d: npt.NDArray[np.float32]
     total_latency_ms: float
-    server_latency_ms: float | None
     policy_id: str
     chunk_id: str
     rl_enabled: bool | None = None
     q_value: float | None = None
+    server_latency_ms: float | None = None
 
 
 class InferenceServiceRestartedError(RuntimeError):
@@ -316,7 +317,8 @@ class RemotePolicyClient:
         server_latency_ms: float | None = None
         if infer_raw is not None:
             assert isinstance(infer_raw, (int, float)), f"{INFERENCE_TIME_KEY} must be numeric"
-            server_latency_ms = float(infer_raw)
+            if math.isfinite(infer_raw):
+                server_latency_ms = float(infer_raw)
         policy_id_used = str(result.get("policy_id", ""))
         rl_enabled_raw = result.get(RL_ENABLED_KEY)
         rl_enabled = bool(rl_enabled_raw) if rl_enabled_raw is not None else None
