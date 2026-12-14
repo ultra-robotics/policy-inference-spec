@@ -135,6 +135,7 @@ async def test_predict_round_trip_with_mock_websocket() -> None:
     assert pred.actions_d.shape == (4, DEFAULT_HARDWARE_MODEL.action_dim)
     assert pred.actions_d.dtype == np.float32
     assert pred.total_latency_ms >= 0.0
+    assert pred.server_latency_ms == pytest.approx(3.5)
     assert pred.q_value == pytest.approx(0.75)
     ws_mock.send.assert_called_once()
     assert ws_mock.recv.call_count == 2
@@ -613,3 +614,44 @@ async def test_predict_omits_reward_when_server_lacks_reward_support(caplog: pyt
     sent_payload = deserialize_from_msgpack(await_args.args[0])
     assert REWARD_KEY not in sent_payload
     assert "Dropping reward because server does not advertise rewards support" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_predict_without_inference_time_reports_server_latency_unknown(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cfg = serialize_to_msgpack(_server_handshake_payload())
+    resp = serialize_to_msgpack(
+        {
+            ACTION_KEY: np.zeros((1, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),
+            POLICY_ID_KEY: "policy-1",
+        }
+    )
+    ws_mock = MagicMock()
+    ws_mock.recv = AsyncMock(side_effect=[cfg, resp])
+    ws_mock.send = AsyncMock()
+    ws_mock.close = AsyncMock()
+
+    async def fake_connect(*_a: object, **_kw: object) -> MagicMock:
+        return ws_mock
+
+    with patch("policy_inference_spec.client.websockets.connect", side_effect=fake_connect):
+        client = RemotePolicyClient("ws://127.0.0.1:9/ws")
+        with caplog.at_level("INFO", logger="policy_inference_spec.client"):
+            pred = await client.predict(_valid_wire_frame())
+            await client.aclose()
+
+    assert pred.server_latency_ms is None
+    assert "server_mean=n/a network_mean=n/a server_n=0" in caplog.text
+
+
+def test_latency_stats_split_excludes_requests_without_inference_time(caplog: pytest.LogCaptureFixture) -> None:
+    client = RemotePolicyClient("ws://127.0.0.1:9/ws")
+    with caplog.at_level("INFO", logger="policy_inference_spec.client"):
+        client._record_latency(total_latency_ms=30.0, server_latency_ms=10.0, now_s=0.0)
+        client._record_latency(total_latency_ms=50.0, server_latency_ms=None, now_s=1.0)
+        client._record_latency(total_latency_ms=20.0, server_latency_ms=4.0, now_s=60.0)
+
+    assert "n=3 window=60s" in caplog.text
+    assert "min=20.0ms p50=30.0ms" in caplog.text
+    assert "server_mean=7.0ms network_mean=18.0ms server_n=2" in caplog.text
