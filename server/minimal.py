@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Iterable, Sequence
 
@@ -94,10 +95,12 @@ def _inference_response(
 ) -> dict[str, Any]:
     joint_position = frame[JOINT_STATE_KEY]
     assert isinstance(joint_position, np.ndarray), type(joint_position)
+    started_ns = time.perf_counter_ns()
     actions = example_policy_actions(joint_position, horizon=action_horizon)
+    inference_time_ms = (time.perf_counter_ns() - started_ns) / 1e6
     resp = {
         ACTION_KEY: actions,
-        INFERENCE_TIME_KEY: 0.25,
+        INFERENCE_TIME_KEY: inference_time_ms,
         POLICY_ID_KEY: EXAMPLE_POLICY_ID,
         Q_VALUE_KEY: 0.0,
     }

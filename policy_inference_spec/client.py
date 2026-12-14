@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -81,6 +82,7 @@ class RemotePolicyPrediction:
     chunk_id: str
     rl_enabled: bool | None = None
     q_value: float | None = None
+    server_latency_ms: float | None = None
 
 
 class InferenceServiceRestartedError(RuntimeError):
@@ -104,7 +106,7 @@ class RemotePolicyClient:
         self._connected_url: str | None = None
         self._latency_window_started_at_s: float | None = None
         self._latency_total_ms: list[float] = []
-        self._latency_server_ms: list[float] = []
+        self._latency_server_ms: list[float | None] = []
 
     async def __aenter__(self) -> RemotePolicyClient:
         return self
@@ -189,10 +191,19 @@ class RemotePolicyClient:
         if not force and elapsed_s < self._LATENCY_LOG_INTERVAL_S:
             return
         total = np.array(self._latency_total_ms, dtype=np.float64)
-        server = np.array(self._latency_server_ms, dtype=np.float64)
-        network = total - server
+        reported = [
+            (total_ms, server_ms)
+            for total_ms, server_ms in zip(self._latency_total_ms, self._latency_server_ms, strict=True)
+            if server_ms is not None
+        ]
+        server_mean = "n/a"
+        network_mean = "n/a"
+        if reported:
+            split = np.array(reported, dtype=np.float64)
+            server_mean = f"{split[:, 1].mean():.1f}ms"
+            network_mean = f"{(split[:, 0] - split[:, 1]).mean():.1f}ms"
         LOGGER.info(
-            "Inference latency stats: n=%d window=%.0fs mean=%.1fms min=%.1fms p50=%.1fms p95=%.1fms max=%.1fms server_mean=%.1fms network_mean=%.1fms",
+            "Inference latency stats: n=%d window=%.0fs mean=%.1fms min=%.1fms p50=%.1fms p95=%.1fms max=%.1fms server_mean=%s network_mean=%s server_n=%d",
             total.size,
             elapsed_s,
             float(total.mean()),
@@ -200,14 +211,17 @@ class RemotePolicyClient:
             float(np.percentile(total, 50)),
             float(np.percentile(total, 95)),
             float(total.max()),
-            float(server.mean()),
-            float(network.mean()),
+            server_mean,
+            network_mean,
+            len(reported),
         )
         self._latency_window_started_at_s = now_s if now_s is not None else time.monotonic()
         self._latency_total_ms.clear()
         self._latency_server_ms.clear()
 
-    def _record_latency(self, *, total_latency_ms: float, server_latency_ms: float, now_s: float | None = None) -> None:
+    def _record_latency(
+        self, *, total_latency_ms: float, server_latency_ms: float | None, now_s: float | None = None
+    ) -> None:
         if self._latency_window_started_at_s is None:
             self._latency_window_started_at_s = now_s if now_s is not None else time.monotonic()
         self._latency_total_ms.append(total_latency_ms)
@@ -268,7 +282,7 @@ class RemotePolicyClient:
                     LOGGER.warning("Dropping done because server does not advertise %s support", ServerFeature.REWARDS)
             validate_wire_inference_request_frame(wire_frame)
             payload = serialize_to_msgpack(wire_frame)
-            start_time_ns = time.time_ns()
+            start_time_ns = time.monotonic_ns()
             async with self._lock:
                 assert self._ws is not None
                 await self._ws.send(payload)
@@ -288,7 +302,7 @@ class RemotePolicyClient:
                         chunk_id,
                         response_chunk_id,
                     )
-            end_time_ns = time.time_ns()
+            end_time_ns = time.monotonic_ns()
         except websockets.ConnectionClosedError as exc:
             await self._raise_if_service_restarted(exc)
 
@@ -300,10 +314,11 @@ class RemotePolicyClient:
             raise AssertionError(f"{exc}") from exc
         actions = result[ACTION_KEY]
         infer_raw = result.get(INFERENCE_TIME_KEY)
-        server_latency_ms = 0.0
+        server_latency_ms: float | None = None
         if infer_raw is not None:
             assert isinstance(infer_raw, (int, float)), f"{INFERENCE_TIME_KEY} must be numeric"
-            server_latency_ms = float(infer_raw)
+            if math.isfinite(infer_raw):
+                server_latency_ms = float(infer_raw)
         policy_id_used = str(result.get("policy_id", ""))
         rl_enabled_raw = result.get(RL_ENABLED_KEY)
         rl_enabled = bool(rl_enabled_raw) if rl_enabled_raw is not None else None
@@ -317,6 +332,7 @@ class RemotePolicyClient:
         return RemotePolicyPrediction(
             actions_d=actions_d,
             total_latency_ms=total_latency_ms,
+            server_latency_ms=server_latency_ms,
             policy_id=policy_id_used,
             chunk_id=chunk_id,
             rl_enabled=rl_enabled,

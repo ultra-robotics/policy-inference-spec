@@ -242,7 +242,7 @@ Optional request fields:
 
 Optional response fields:
 
-- `inference_time`: numeric
+- `inference_time`: numeric, milliseconds of server-side inference for this request
 - `policy_id`: `str`
 - `rl_enabled`: `bool`, whether the returned action chunk used the RL actor
 - `q_value`: numeric, critic Q estimate for the returned action chunk when available
@@ -251,6 +251,7 @@ Optional response fields:
 
 - `actions_d`
 - `total_latency_ms`
+- `server_latency_ms`: the response's `inference_time`, or `None` when the server omitted it or sent a non-finite value
 - `policy_id`
 - `rl_enabled`
 - `q_value`

@@ -59,6 +59,7 @@ SERVER_FEATURES_KEY = "server_features"
 CHUNK_ID_KEY = "chunk_id"
 
 # Response status keys
+# Milliseconds of server-side inference for the request; deployed external servers send this key name.
 INFERENCE_TIME_KEY = "inference_time"
 STATUS_KEY = "status"
 ERROR_KEY = "error"
