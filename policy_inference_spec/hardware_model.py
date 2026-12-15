@@ -12,6 +12,7 @@ from policy_inference_spec.protocol import (
     ACTION_KEY,
     ACTION_PREFIX_KEY,
     CHUNK_ID_KEY,
+    COMMANDED_QPOS_KEY,
     CONDITIONING_METADATA_KEY,
     ENDPOINT_INTERVENTION,
     ENDPOINT_KEY,
@@ -131,6 +132,21 @@ def _validate_joint_position_array(
     assert value.shape == (hm.state_dim,), f"{hm.value} {JOINT_STATE_KEY} must be ({hm.state_dim},), got {value.shape}"
 
 
+def _validate_commanded_qpos_array(
+    value: np.ndarray,
+    hardware_model: str | HardwareModel = DEFAULT_HARDWARE_MODEL,
+) -> None:
+    hm = HardwareModel(hardware_model)
+    assert isinstance(value, np.ndarray), f"{COMMANDED_QPOS_KEY} must be ndarray"
+    assert value.ndim == 1, f"{COMMANDED_QPOS_KEY} must be 1-D, got shape {value.shape}"
+    assert value.shape == (hm.action_dim,), (
+        f"{hm.value} {COMMANDED_QPOS_KEY} must be ({hm.action_dim},), got {value.shape}"
+    )
+    assert np.issubdtype(value.dtype, np.floating), (
+        f"{COMMANDED_QPOS_KEY} must be floating ndarray, got {value.dtype}"
+    )
+
+
 def _wire_inference_request_keys(*, hardware_model: HardwareModel = DEFAULT_HARDWARE_MODEL) -> frozenset[str]:
     assert isinstance(hardware_model, HardwareModel), (
         f"hardware_model must be HardwareModel, got {type(hardware_model)}"
@@ -149,6 +165,7 @@ def _optional_wire_inference_request_keys() -> frozenset[str]:
         {
             ACTION_PREFIX_KEY,
             PREFIX_CHANGE_START_KEY,
+            COMMANDED_QPOS_KEY,
             OBSERVATION_ENV_KEY,
             OBSERVATION_HIDDEN_KEY,
             OBSERVATION_HISTORY_KEY,
@@ -189,7 +206,7 @@ def validate_observation_history(
 ) -> None:
     hm = HardwareModel(hardware_model)
     assert isinstance(history, dict), f"{OBSERVATION_HISTORY_KEY} must be dict"
-    allowed_features = {JOINT_STATE_KEY, *_observation_keys(hm), TABLE_VIEW_IMAGE_KEY}
+    allowed_features = {JOINT_STATE_KEY, COMMANDED_QPOS_KEY, *_observation_keys(hm), TABLE_VIEW_IMAGE_KEY}
     assert set(history) <= allowed_features, (
         f"{OBSERVATION_HISTORY_KEY} contains unknown features {set(history) - allowed_features}"
     )
@@ -210,13 +227,14 @@ def validate_observation_history(
             f"{OBSERVATION_HISTORY_KEY}[{feature_key!r}] timestamps must be ordered"
         )
         values = sequence[OBSERVATION_HISTORY_VALUES_KEY]
-        if feature_key == JOINT_STATE_KEY:
+        if feature_key in {JOINT_STATE_KEY, COMMANDED_QPOS_KEY}:
+            expected_dim = hm.state_dim if feature_key == JOINT_STATE_KEY else hm.action_dim
             assert isinstance(values, np.ndarray), (
                 f"{OBSERVATION_HISTORY_KEY}[{feature_key!r}].{OBSERVATION_HISTORY_VALUES_KEY} must be ndarray"
             )
-            assert values.shape == (len(timestamps_ns), hm.state_dim), (
+            assert values.shape == (len(timestamps_ns), expected_dim), (
                 f"{OBSERVATION_HISTORY_KEY}[{feature_key!r}] values must have shape "
-                f"{(len(timestamps_ns), hm.state_dim)}, got {values.shape}"
+                f"{(len(timestamps_ns), expected_dim)}, got {values.shape}"
             )
             assert np.issubdtype(values.dtype, np.floating), (
                 f"{OBSERVATION_HISTORY_KEY}[{feature_key!r}] values must be floating"
@@ -364,6 +382,8 @@ def validate_wire_inference_request_frame(
         assert isinstance(prefix_change_start, int), f"{PREFIX_CHANGE_START_KEY} must be int"
         assert 0 < prefix_change_start < 50, f"{PREFIX_CHANGE_START_KEY} must be in [1, 49], got {prefix_change_start}"
     _validate_joint_position_array(frame[JOINT_STATE_KEY], hardware_model)
+    if COMMANDED_QPOS_KEY in frame:
+        _validate_commanded_qpos_array(frame[COMMANDED_QPOS_KEY], hardware_model)
     for k in _observation_keys(hardware_model):
         v = frame[k]
         assert isinstance(v, (bytes, np.ndarray)), f"{k} must be jpeg bytes or ndarray, got {type(v)}"

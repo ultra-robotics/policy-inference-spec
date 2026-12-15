@@ -10,8 +10,28 @@ import pytest
 
 import policy_inference_spec.replay_rrd as replay_rrd
 from policy_inference_spec.client import RemotePolicyPrediction
-from policy_inference_spec.feature_engineering import FeatureBundle, ScalarFeature, SchemaName, VideoFeature
-from policy_inference_spec.protocol import ACTION_PREFIX_KEY, PREFIX_CHANGE_START_KEY, SUBTASK_KEY, TASK_KEY
+from policy_inference_spec.feature_engineering import (
+    FeatureBundle,
+    ScalarFeature,
+    SchemaName,
+    VideoFeature,
+    get_feature_bundle_for_schema,
+)
+from policy_inference_spec.protocol import (
+    ACTION_PREFIX_KEY,
+    COMMANDED_QPOS_KEY,
+    PREFIX_CHANGE_START_KEY,
+    SUBTASK_KEY,
+    TASK_KEY,
+)
+
+
+def _action_sample(*, fill: float, horizon: int = 4) -> dict[str, np.ndarray | pd.Timestamp]:
+    feature_bundle = get_feature_bundle_for_schema(SchemaName.GEN2_32D_STATE)
+    sample: dict[str, np.ndarray | pd.Timestamp] = {}
+    for feature in feature_bundle.actions:
+        sample[feature.name] = np.full((horizon, feature.shape), fill, dtype=np.float32)
+    return sample
 
 
 @pytest.mark.asyncio
@@ -22,16 +42,11 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
     recording_path = tmp_path / "input.rrd"
     output_path = tmp_path / "output.rrd"
     recording_path.write_bytes(b"rrd")
-    samples = [
-        {
-            "ts": pd.Timestamp("2026-04-01T00:00:01Z"),
-            "/commanded_qpos/left_arm:Scalars:scalars": np.zeros((4, 7), dtype=np.float32),
-        },
-        {
-            "ts": pd.Timestamp("2026-04-01T00:00:02Z"),
-            "/commanded_qpos/left_arm:Scalars:scalars": np.ones((4, 7), dtype=np.float32),
-        },
-    ]
+    first_sample = _action_sample(fill=0.0)
+    first_sample["ts"] = pd.Timestamp("2026-04-01T00:00:01Z")
+    second_sample = _action_sample(fill=1.0)
+    second_sample["ts"] = pd.Timestamp("2026-04-01T00:00:02Z")
+    samples = [first_sample, second_sample]
     captured: dict[str, object] = {}
 
     class FakeReplayer:
@@ -44,6 +59,8 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
         def __iter__(self):
             return iter(samples)
 
+    commanded_calls: list[np.ndarray | None] = []
+
     async def fake_predict_sample(
         feature_bundle: object,
         sample: object,
@@ -53,6 +70,7 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
         subtask: str,
         action_prefix_steps: int,
         prefix_change_start: int,
+        commanded_qpos: np.ndarray | None = None,
     ) -> RemotePolicyPrediction:
         assert predict_url == "ws://127.0.0.1:18090/ws"
         assert policy_id == "policy-id"
@@ -60,7 +78,8 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
         assert subtask == replay_rrd.DEFAULT_SUBTASK
         assert action_prefix_steps == 6
         assert prefix_change_start == 6
-        assert sample in samples
+        assert any(sample is candidate for candidate in samples)
+        commanded_calls.append(None if commanded_qpos is None else np.asarray(commanded_qpos))
         action_dim = getattr(feature_bundle, "action_dim")
         return RemotePolicyPrediction(
             actions_d=np.zeros((4, action_dim), dtype=np.float32),
@@ -112,6 +131,28 @@ async def test_replay_recording_orchestrates_predictions_and_logging(
         "logged_hz": 50,
         "logged_bundle_name": "gen2-training-32d-state",
     }
+    assert len(commanded_calls) == 2
+    assert commanded_calls[0] is None
+    assert commanded_calls[1] is not None
+    assert np.array_equal(
+        commanded_calls[1],
+        replay_rrd.commanded_qpos_from_sample(get_feature_bundle_for_schema(SchemaName.GEN2_32D_STATE), first_sample),
+    )
+
+
+def test_commanded_qpos_from_sample_uses_action_step_zero() -> None:
+    feature_bundle = get_feature_bundle_for_schema(SchemaName.GEN2_32D_STATE)
+    sample = _action_sample(fill=0.0)
+    for offset, feature in enumerate(feature_bundle.actions):
+        values = np.asarray(sample[feature.name], dtype=np.float32)
+        values[0, :] = offset + 1
+        values[1:, :] = 99
+        sample[feature.name] = values
+
+    commanded = replay_rrd.commanded_qpos_from_sample(feature_bundle, sample)
+
+    expected_parts = [np.full((feature.shape,), offset + 1, dtype=np.float32) for offset, feature in enumerate(feature_bundle.actions)]
+    assert np.array_equal(commanded, np.concatenate(expected_parts))
 
 
 @pytest.mark.asyncio
@@ -306,6 +347,88 @@ async def test_predict_sample_adds_unpadded_action_prefix(monkeypatch: pytest.Mo
         arrays[key] = value
     expected_actions = feature_bundle.preprocess(arrays)["action"]
     np.testing.assert_array_equal(prefix, expected_actions[:5])
+    assert COMMANDED_QPOS_KEY not in request
+
+
+@pytest.mark.asyncio
+async def test_predict_sample_uses_provided_previous_commanded_qpos(monkeypatch: pytest.MonkeyPatch) -> None:
+    feature_bundle = FeatureBundle(
+        name="test",
+        observations=[
+            ScalarFeature(
+                name="state",
+                dtype="float32",
+                shape=2,
+                rrd_entity_path="/state",
+            )
+        ],
+        actions=[
+            ScalarFeature(
+                name="action",
+                dtype="float32",
+                shape=2,
+                rrd_entity_path="/action",
+            )
+        ],
+        videos=[
+            VideoFeature(name="head", shape=(1, 1, 3), rrd_entity_path="/head"),
+            VideoFeature(name="left_wrist", shape=(1, 1, 3), rrd_entity_path="/left_wrist"),
+            VideoFeature(name="right_wrist", shape=(1, 1, 3), rrd_entity_path="/right_wrist"),
+        ],
+    )
+    sample: dict[str, np.ndarray | pd.Timestamp] = {
+        "ts": pd.Timestamp("2026-04-01T00:00:01Z"),
+        "head": np.zeros((1, 1, 3), dtype=np.uint8),
+        "left_wrist": np.zeros((1, 1, 3), dtype=np.uint8),
+        "right_wrist": np.zeros((1, 1, 3), dtype=np.uint8),
+        "state": np.zeros((2,), dtype=np.float32),
+        "action": np.arange(8 * 2, dtype=np.float32).reshape(8, 2),
+    }
+    previous_commanded = np.asarray([9.0, 8.0], dtype=np.float32)
+    captured: dict[str, Any] = {}
+
+    class FakeRemotePolicyClient:
+        def __init__(self, predict_url: str) -> None:
+            assert predict_url == "ws://127.0.0.1:18090/ws"
+
+        async def __aenter__(self) -> FakeRemotePolicyClient:
+            return self
+
+        async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+            pass
+
+        async def predict(self, request: dict[str, object], **_kwargs: object) -> RemotePolicyPrediction:
+            captured["request"] = request
+            return RemotePolicyPrediction(
+                actions_d=np.zeros((8, feature_bundle.action_dim), dtype=np.float32),
+                total_latency_ms=1.5,
+                policy_id="policy-id",
+                chunk_id="test-chunk-id",
+            )
+
+    monkeypatch.setattr(replay_rrd, "RemotePolicyClient", FakeRemotePolicyClient)
+
+    await replay_rrd.predict_sample(
+        feature_bundle,
+        sample,
+        "ws://127.0.0.1:18090/ws",
+        "policy-id",
+        "task",
+        "subtask",
+        commanded_qpos=previous_commanded,
+    )
+
+    request = captured["request"]
+    assert isinstance(request, dict)
+    assert COMMANDED_QPOS_KEY in request
+    np.testing.assert_array_equal(request[COMMANDED_QPOS_KEY], previous_commanded)
+    # Must not leak this sample's own action[0] (the prediction target).
+    np.testing.assert_raises(
+        AssertionError,
+        np.testing.assert_array_equal,
+        request[COMMANDED_QPOS_KEY],
+        sample["action"][0],
+    )
 
 
 def test_action_prefix_payload_returns_empty_when_disabled() -> None:

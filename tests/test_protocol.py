@@ -11,6 +11,7 @@ from beartype.roar import BeartypeCallHintParamViolation
 from policy_inference_spec.codec import NdarrayField, deserialize_from_msgpack, encode_image, serialize_to_msgpack
 from policy_inference_spec.protocol import (
     ACTION_KEY,
+    COMMANDED_QPOS_KEY,
     CONDITIONING_METADATA_KEY,
     FloatArray,
     ProtocolPayload,
@@ -123,13 +124,14 @@ def test_server_handshake_round_trip_preserves_server_features() -> None:
     handshake = ServerHandshake(
         camera_names=("images/main_image", "images/left_wrist_image"),
         image_resolution=(360, 640),
-        server_features=(ServerFeature.REWARDS.value,),
+        server_features=(ServerFeature.REWARDS.value, ServerFeature.COMMANDED_QPOS.value),
     )
 
     decoded = ServerHandshake.from_payload(handshake.to_payload())
 
     assert decoded == handshake
     assert decoded.supports(ServerFeature.REWARDS)
+    assert decoded.supports(ServerFeature.COMMANDED_QPOS)
 
 
 def test_validate_wire_inference_request_frame_accepts_optional_table_view_image() -> None:
@@ -139,6 +141,55 @@ def test_validate_wire_inference_request_frame_accepts_optional_table_view_image
         SUBTASK_KEY: "",
         MODEL_ID_KEY: "",
         TABLE_VIEW_IMAGE_KEY: np.zeros((300, 480, 3), dtype=np.uint8),
+    }
+    for camera in DEFAULT_HARDWARE_MODEL.cameras:
+        payload[f"observation/{camera}"] = np.zeros(DEFAULT_HARDWARE_MODEL.image_resolution + (3,), dtype=np.uint8)
+
+    validate_wire_inference_request_frame(payload)
+
+
+def test_validate_wire_inference_request_frame_accepts_optional_commanded_qpos() -> None:
+    payload: ProtocolPayload = {
+        JOINT_STATE_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.state_dim, dtype=np.float32),
+        COMMANDED_QPOS_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.action_dim, dtype=np.float32),
+        TASK_KEY: "",
+        SUBTASK_KEY: "",
+        MODEL_ID_KEY: "",
+    }
+    for camera in DEFAULT_HARDWARE_MODEL.cameras:
+        payload[f"observation/{camera}"] = np.zeros(DEFAULT_HARDWARE_MODEL.image_resolution + (3,), dtype=np.uint8)
+
+    validate_wire_inference_request_frame(payload)
+
+
+def test_validate_wire_inference_request_frame_rejects_wrong_commanded_qpos_shape() -> None:
+    payload: ProtocolPayload = {
+        JOINT_STATE_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.state_dim, dtype=np.float32),
+        COMMANDED_QPOS_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.state_dim, dtype=np.float32),
+        TASK_KEY: "",
+        SUBTASK_KEY: "",
+        MODEL_ID_KEY: "",
+    }
+    for camera in DEFAULT_HARDWARE_MODEL.cameras:
+        payload[f"observation/{camera}"] = np.zeros(DEFAULT_HARDWARE_MODEL.image_resolution + (3,), dtype=np.uint8)
+
+    with pytest.raises(AssertionError, match=COMMANDED_QPOS_KEY):
+        validate_wire_inference_request_frame(payload)
+
+
+def test_validate_wire_inference_request_frame_accepts_commanded_qpos_in_observation_history() -> None:
+    payload: Any = {
+        JOINT_STATE_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.state_dim, dtype=np.float32),
+        COMMANDED_QPOS_KEY: np.zeros(DEFAULT_HARDWARE_MODEL.action_dim, dtype=np.float32),
+        TASK_KEY: "",
+        SUBTASK_KEY: "",
+        MODEL_ID_KEY: "",
+        OBSERVATION_HISTORY_KEY: {
+            COMMANDED_QPOS_KEY: {
+                OBSERVATION_HISTORY_TIMESTAMPS_KEY: [10, 20],
+                OBSERVATION_HISTORY_VALUES_KEY: np.zeros((2, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),
+            },
+        },
     }
     for camera in DEFAULT_HARDWARE_MODEL.cameras:
         payload[f"observation/{camera}"] = np.zeros(DEFAULT_HARDWARE_MODEL.image_resolution + (3,), dtype=np.uint8)

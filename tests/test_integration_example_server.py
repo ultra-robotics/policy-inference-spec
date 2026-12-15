@@ -47,7 +47,9 @@ async def test_client_predict_against_example_server() -> None:
         client = RemotePolicyClient(url)
         async with client:
             pred = await client.predict(frame)
-            assert client._server_config == server_handshake_config(server_features=(ServerFeature.REWARDS,))
+            assert client._server_config == server_handshake_config(
+                server_features=(ServerFeature.REWARDS, ServerFeature.COMMANDED_QPOS)
+            )
 
     expected = example_policy_actions(cast(np.ndarray[Any, Any], frame[JOINT_STATE_KEY]))
     assert pred.actions_d.shape == expected.shape
@@ -65,7 +67,9 @@ async def test_client_sends_inline_reward_against_example_server() -> None:
         client = RemotePolicyClient(url)
         async with client:
             await client.predict(frame, reward=1.5)
-            assert client._server_config == server_handshake_config(server_features=(ServerFeature.REWARDS,))
+            assert client._server_config == server_handshake_config(
+                server_features=(ServerFeature.REWARDS, ServerFeature.COMMANDED_QPOS)
+            )
 
 
 async def test_client_inline_reward_is_dropped_when_example_server_does_not_advertise_rewards(
@@ -88,8 +92,8 @@ async def test_example_server_cli_arg_parsing() -> None:
     assert args.port == 19090
     assert args.action_horizon == 50
     assert args.no_rewards is True
-    assert _cli_server_features(args.no_rewards) == ()
-    assert _cli_server_features(False) == (ServerFeature.REWARDS,)
+    assert _cli_server_features(args.no_rewards) == (ServerFeature.COMMANDED_QPOS,)
+    assert _cli_server_features(False) == (ServerFeature.REWARDS, ServerFeature.COMMANDED_QPOS)
 
 
 async def test_run_example_server_supports_explicit_host_and_port() -> None:
