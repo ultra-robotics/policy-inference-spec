@@ -42,10 +42,12 @@ from policy_inference_spec.protocol import (
     JOINT_STATE_KEY,
     OBSERVATION_HISTORY_KEY,
     OBSERVATION_HISTORY_VALUES_KEY,
+    POLICY_ID_KEY,
     PREV_SKIPPED_ACTION_START_KEY,
     Q_VALUE_KEY,
     REWARD_KEY,
     RL_ENABLED_KEY,
+    STATUS_KEY,
     SUBTASK_KEY,
     TASK_KEY,
     ServerFeature,
@@ -110,6 +112,7 @@ class RemotePolicyClient:
         )
         self._policy_auth_headers = policy_auth_headers or {}
         self._lock = asyncio.Lock()
+        self.downloading_policy_id: str | None = None
         self._ws: Any = None
         self._server_config: ServerHandshake | None = None
         self._connected_url: str | None = None
@@ -306,22 +309,37 @@ class RemotePolicyClient:
             async with self._lock:
                 assert self._ws is not None
                 await self._ws.send(payload)
-                while True:
-                    response_raw = await self._ws.recv()
-                    if isinstance(response_raw, str):
-                        _emit_server_error_verbatim(response_raw)
-                        raise AssertionError("unexpected text response from inference server")
-                    result = deserialize_from_msgpack(response_raw)
-                    _emit_server_error_verbatim(result)
-                    assert isinstance(result, dict), f"unexpected response type {type(result)}"
-                    response_chunk_id = result.get(CHUNK_ID_KEY, chunk_id)
-                    if response_chunk_id == chunk_id:
-                        break
-                    LOGGER.warning(
-                        "Draining stale response: expected chunk_id=%s, got %s",
-                        chunk_id,
-                        response_chunk_id,
-                    )
+                try:
+                    while True:
+                        response_raw = await self._ws.recv()
+                        if isinstance(response_raw, str):
+                            _emit_server_error_verbatim(response_raw)
+                            raise AssertionError("unexpected text response from inference server")
+                        result = deserialize_from_msgpack(response_raw)
+                        _emit_server_error_verbatim(result)
+                        assert isinstance(result, dict), f"unexpected response type {type(result)}"
+                        response_chunk_id = result.get(CHUNK_ID_KEY, chunk_id)
+                        if response_chunk_id == chunk_id:
+                            if "error" in result:
+                                raise AssertionError(f"Inference server: {result['error']}")
+                            status = result.get(STATUS_KEY)
+                            if (
+                                CHUNK_ID_KEY in result
+                                and ACTION_KEY not in result
+                                and status in ("downloading", "loading")
+                            ):
+                                policy_id = result.get(POLICY_ID_KEY)
+                                assert isinstance(policy_id, str) and policy_id, "Missing progress policy ID"
+                                self.downloading_policy_id = policy_id if status == "downloading" else None
+                                continue
+                            break
+                        LOGGER.warning(
+                            "Draining stale response: expected chunk_id=%s, got %s",
+                            chunk_id,
+                            response_chunk_id,
+                        )
+                finally:
+                    self.downloading_policy_id = None
             end_time_ns = time.monotonic_ns()
         except websockets.ConnectionClosedError as exc:
             await self._raise_if_service_restarted(exc)
