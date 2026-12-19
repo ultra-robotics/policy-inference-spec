@@ -134,7 +134,9 @@ async def test_client_id_is_shared_by_warmup_and_websocket_across_connection_upd
     ):
         await client.warmup(configuration)
         await client._ensure_ws()
-        await client.update_connection(predict_url="wss://other.test/ws", policy_auth_headers={"Authorization": "second"})
+        await client.update_connection(
+            predict_url="wss://other.test/ws", policy_auth_headers={"Authorization": "second"}
+        )
         await client.warmup(configuration)
         await client._ensure_ws()
         await client.aclose()
@@ -167,6 +169,35 @@ def test_default_client_ids_distinguish_client_instances() -> None:
     second = RemotePolicyClient("ws://policy.test/ws")
     assert first.client_id and second.client_id
     assert first.client_id != second.client_id
+
+
+@pytest.mark.asyncio
+async def test_prediction_progress_is_scoped_to_its_chunk_and_clears_on_error() -> None:
+    client = RemotePolicyClient("ws://127.0.0.1:9/ws")
+    progress = {"status": "downloading", "policy_id": "A", "chunk_id": "current"}
+    replies = iter(
+        [
+            _server_handshake_payload(),
+            {**progress, "chunk_id": "stale"},
+            progress,
+            {**progress, "status": "loading"},
+            progress,
+            {"error": "GPU out of memory"},
+        ]
+    )
+    seen = []
+
+    async def receive():
+        seen.append(client.downloading_policy_id)
+        return serialize_to_msgpack(cast(dict[str, Any], next(replies)))
+
+    socket = MagicMock(recv=AsyncMock(side_effect=receive), send=AsyncMock(), close=AsyncMock())
+    with patch("policy_inference_spec.client.websockets.connect", AsyncMock(return_value=socket)):
+        with pytest.raises(AssertionError, match="GPU out of memory"):
+            await client.predict(_valid_wire_frame(), chunk_id="current")
+        await client.aclose()
+    assert seen == [None, None, None, "A", None, "A"]
+    assert client.downloading_policy_id is None
 
 
 @pytest.mark.asyncio
