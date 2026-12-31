@@ -9,6 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from policy_inference_spec.protocol import (
+    ACCEPTS_IMAGE_RESOLUTIONS_KEY,
     ACTION_KEY,
     ACTION_PREFIX_KEY,
     CHUNK_ID_KEY,
@@ -17,6 +18,7 @@ from policy_inference_spec.protocol import (
     ENDPOINT_KEY,
     DONE_KEY,
     DONE_REASON_KEY,
+    IMAGE_RESOLUTIONS_KEY,
     INFERENCE_TIME_KEY,
     JOINT_STATE_KEY,
     MODEL_ID_KEY,
@@ -39,6 +41,7 @@ from policy_inference_spec.protocol import (
     ServerFeature,
     ServerHandshake,
     make_server_handshake,
+    parse_image_resolutions,
 )
 
 
@@ -147,6 +150,7 @@ def _wire_inference_request_keys(*, hardware_model: HardwareModel = DEFAULT_HARD
 def _optional_wire_inference_request_keys() -> frozenset[str]:
     return frozenset(
         {
+            ACCEPTS_IMAGE_RESOLUTIONS_KEY,
             ACTION_PREFIX_KEY,
             PREFIX_CHANGE_START_KEY,
             OBSERVATION_ENV_KEY,
@@ -242,13 +246,11 @@ def validate_observation_history(
 def server_handshake_for_hardware_model(
     hardware_model: str | HardwareModel = DEFAULT_HARDWARE_MODEL,
     *,
-    include_image_resolution: bool = True,
     server_features: Iterable[str | ServerFeature] = (),
 ) -> ServerHandshake:
     hm = HardwareModel(hardware_model)
     return make_server_handshake(
         camera_names=hm.cameras,
-        image_resolution=hm.image_resolution if include_image_resolution else None,
         server_features=server_features,
     )
 
@@ -295,6 +297,8 @@ def validate_wire_inference_request_frame(
     )
     expected_action_dim = hardware_model.action_dim
     assert isinstance(frame[MODEL_ID_KEY], str), f"{MODEL_ID_KEY} must be str"
+    if ACCEPTS_IMAGE_RESOLUTIONS_KEY in frame:
+        assert isinstance(frame[ACCEPTS_IMAGE_RESOLUTIONS_KEY], bool), f"{ACCEPTS_IMAGE_RESOLUTIONS_KEY} must be bool"
     if REWARD_KEY in frame:
         assert isinstance(frame[REWARD_KEY], (int, float)), f"{REWARD_KEY} must be numeric"
     if POLICY_CONFIGURATION_KEY in frame:
@@ -412,7 +416,17 @@ def validate_wire_inference_response(
 ) -> None:
     response_summary = _summarize_response_payload(result)
     assert "error" not in result, f"unexpected error payload: {response_summary}"
-    allowed = frozenset({ACTION_KEY, INFERENCE_TIME_KEY, POLICY_ID_KEY, RL_ENABLED_KEY, Q_VALUE_KEY, CHUNK_ID_KEY})
+    allowed = frozenset(
+        {
+            ACTION_KEY,
+            INFERENCE_TIME_KEY,
+            POLICY_ID_KEY,
+            RL_ENABLED_KEY,
+            Q_VALUE_KEY,
+            CHUNK_ID_KEY,
+            IMAGE_RESOLUTIONS_KEY,
+        }
+    )
     assert set(result.keys()) <= allowed, (
         f"response keys {set(result.keys())} not subset of {allowed}; summary={response_summary}"
     )
@@ -432,6 +446,9 @@ def validate_wire_inference_response(
         assert isinstance(result[RL_ENABLED_KEY], bool), f"{RL_ENABLED_KEY} must be bool"
     if Q_VALUE_KEY in result:
         assert isinstance(result[Q_VALUE_KEY], (int, float)), f"{Q_VALUE_KEY} must be numeric"
+    if IMAGE_RESOLUTIONS_KEY in result:
+        assert result.get(POLICY_ID_KEY), f"{IMAGE_RESOLUTIONS_KEY} requires a non-empty {POLICY_ID_KEY}"
+        parse_image_resolutions(result[IMAGE_RESOLUTIONS_KEY], camera_names=hardware_model.cameras)
 
 
 __all__ = [

@@ -25,11 +25,13 @@ from policy_inference_spec.client_helpers import (
 )
 from policy_inference_spec.codec import deserialize_from_msgpack, encode_image, serialize_to_msgpack
 from policy_inference_spec.hardware_model import (
+    DEFAULT_HARDWARE_MODEL,
     validate_wire_inference_request_frame,
     validate_wire_inference_response,
     validate_wire_intervention_request_frame,
 )
 from policy_inference_spec.protocol import (
+    ACCEPTS_IMAGE_RESOLUTIONS_KEY,
     ACTION_KEY,
     CHUNK_ID_KEY,
     CLIENT_ID_HEADER,
@@ -38,6 +40,7 @@ from policy_inference_spec.protocol import (
     ENDPOINT_DONE,
     ENDPOINT_INTERVENTION,
     ENDPOINT_KEY,
+    IMAGE_RESOLUTIONS_KEY,
     INFERENCE_TIME_KEY,
     JOINT_STATE_KEY,
     OBSERVATION_HISTORY_KEY,
@@ -50,8 +53,10 @@ from policy_inference_spec.protocol import (
     STATUS_KEY,
     SUBTASK_KEY,
     TASK_KEY,
+    ImageResolutions,
     ServerFeature,
     ServerHandshake,
+    parse_image_resolutions,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -115,6 +120,7 @@ class RemotePolicyClient:
         self.downloading_policy_id: str | None = None
         self._ws: Any = None
         self._server_config: ServerHandshake | None = None
+        self._image_resolutions: dict[str, ImageResolutions] = {}
         self._connected_url: str | None = None
         self._latency_window_started_at_s: float | None = None
         self._latency_total_ms: list[float] = []
@@ -203,6 +209,7 @@ class RemotePolicyClient:
                 await self._ws.close()
                 self._ws = None
         self._server_config = None
+        self._image_resolutions.clear()
         self._connected_url = None
 
     def _log_latency_summary(self, *, force: bool = False, now_s: float | None = None) -> None:
@@ -270,6 +277,15 @@ class RemotePolicyClient:
         assert self._server_config is not None
         return self._server_config.supports(feature)
 
+    def image_resolutions(self, policy_id: str) -> ImageResolutions | None:
+        """Image sizes the connected server last reported for this policy, or None if it has not reported any.
+
+        Forgotten on disconnect, so callers should connect first, e.g. with `supports_server_feature()`. Cameras
+        missing from the result have no preferred size. The caller resizes; `predict()` sends images as given.
+        """
+        resolutions = self._image_resolutions.get(policy_id)
+        return None if resolutions is None else dict(resolutions)
+
     async def predict(
         self,
         wire_frame: dict[str, Any],
@@ -288,6 +304,8 @@ class RemotePolicyClient:
             assert self._server_config is not None
             wire_frame = self._encode_wire_frame_images(wire_frame)
             wire_frame[CHUNK_ID_KEY] = chunk_id
+            if self._server_config.supports(ServerFeature.POLICY_IMAGE_RESOLUTIONS):
+                wire_frame[ACCEPTS_IMAGE_RESOLUTIONS_KEY] = True
             if reward is not None:
                 if self._server_config.supports(ServerFeature.REWARDS):
                     wire_frame[REWARD_KEY] = float(reward)
@@ -358,6 +376,10 @@ class RemotePolicyClient:
             if math.isfinite(infer_raw):
                 server_latency_ms = float(infer_raw)
         policy_id_used = str(result.get("policy_id", ""))
+        if IMAGE_RESOLUTIONS_KEY in result:
+            self._image_resolutions[policy_id_used] = parse_image_resolutions(
+                result[IMAGE_RESOLUTIONS_KEY], camera_names=DEFAULT_HARDWARE_MODEL.cameras
+            )
         rl_enabled_raw = result.get(RL_ENABLED_KEY)
         rl_enabled = bool(rl_enabled_raw) if rl_enabled_raw is not None else None
         q_value_raw = result.get(Q_VALUE_KEY)

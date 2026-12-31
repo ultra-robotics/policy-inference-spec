@@ -196,15 +196,38 @@ just -f libs/submodules/policy-inference-spec/policy_inference_spec/Justfile rep
 The server sends the first frame. `ServerHandshake.from_payload()` accepts:
 
 - `camera_names`: required `list[str]`
-- `image_resolution`: optional `[height, width]`
 - `action_space`: optional `str`, default `"joint_position"`
 - `needs_wrist_camera`: optional `bool`, default `True`
 - `n_external_cameras`: optional `int`, default `1`
 - `server_features`: optional `list[str]`, default `[]`
 
-`ServerHandshake.supports()` currently matters for one feature enum value:
+Unknown handshake keys are ignored. `ServerFeature` values:
 
 - `ServerFeature.REWARDS` / `"rewards"`
+- `ServerFeature.HUMAN_INTERVENTIONS` / `"human_interventions"`
+- `ServerFeature.POLICY_IMAGE_RESOLUTIONS` / `"policy_image_resolutions"`: see [Image size negotiation](#image-size-negotiation)
+
+### Image size negotiation
+
+Policies can be trained on different image sizes, and the active policy can change without reconnecting, so sizes are sent per policy with each prediction:
+
+1. The server advertises `"policy_image_resolutions"`. This also promises that it accepts any image size and resizes when needed.
+2. `RemotePolicyClient.predict()` then sets `accepts_image_resolutions = True` on every inference request.
+3. The server adds `image_resolutions` to the response, next to the `policy_id` it applies to. It must not send this key to a client that did not ask, because older clients reject unknown response keys.
+4. `RemotePolicyClient.image_resolutions(policy_id)` returns the latest sizes, or `None` before the first response for that policy. The caller resizes before calling `predict()`. Sizes are forgotten on disconnect.
+
+```json
+{
+  "policy_id": "my-policy",
+  "image_resolutions": {
+    "images/main_image": [384, 672],
+    "images/left_wrist_image": [384, 640],
+    "images/right_wrist_image": [384, 640]
+  }
+}
+```
+
+Sizes are `[height, width]`, keyed by the handshake's `camera_names`. A camera may be omitted if the policy has no preferred size for it.
 
 ### Current hardware model
 
@@ -246,6 +269,7 @@ Optional request fields:
 - `action_prefix`: floating 2-D `numpy.ndarray` shaped `(prefix_steps, 25)`. It carries only real prefix actions; clients must not pad it to the full policy horizon.
 - `prefix_change_start`: non-negative `int`. Required when `action_prefix` is present. In replay tooling this defaults to `--action-prefix-steps` unless `--prefix-change-start` is set.
 - `reward`, `done`, `done_reason`, `prev_skipped_action_start`
+- `accepts_image_resolutions`: `bool`, whether the client understands `image_resolutions` in the response. Only sent to servers that advertise `"policy_image_resolutions"`.
 - `start_metadata`, `conditioning_metadata`
 - `policy_configuration`: a dictionary with string keys and JSON-like values (including nested objects/lists). Its schema belongs to the policy client/server. It is separate from workflow `start_metadata` and is also accepted on intervention frames.
 - `observation/hidden`, `observation/env`
@@ -271,6 +295,7 @@ Optional response fields:
 - `inference_time`: numeric, milliseconds of server-side inference for this request
 - `policy_id`: `str`
 - `rl_enabled`: `bool`, whether the returned action chunk used the RL actor
+- `image_resolutions`: camera name to `[height, width]`. Requires `policy_id`. See [Image size negotiation](#image-size-negotiation).
 - `q_value`: numeric, critic Q estimate for the returned action chunk when available
 
 `RemotePolicyClient.predict()` returns `RemotePolicyPrediction`:
