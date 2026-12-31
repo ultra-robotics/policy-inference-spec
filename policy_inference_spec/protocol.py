@@ -67,9 +67,15 @@ ERROR_KEY = "error"
 RL_ENABLED_KEY = "rl_enabled"
 Q_VALUE_KEY = "q_value"
 
+# Per-policy image size negotiation. Both sides must opt in: peers that predate these keys reject them.
+ACCEPTS_IMAGE_RESOLUTIONS_KEY = "accepts_image_resolutions"
+IMAGE_RESOLUTIONS_KEY = "image_resolutions"
+
 InferenceMetadataValue: TypeAlias = None | str | int | float | bool | list[Any] | dict[str, Any]
 ImageArray: TypeAlias = npt.NDArray[np.uint8]
 FloatArray: TypeAlias = npt.NDArray[np.float32]
+# Camera name, as in the handshake's camera_names, to (height, width).
+ImageResolutions: TypeAlias = dict[str, tuple[int, int]]
 
 
 class TimestampedObservationSequence(TypedDict):
@@ -85,6 +91,8 @@ ProtocolPayload: TypeAlias = dict[str, ProtocolValue]
 class ServerFeature(StrEnum):
     REWARDS = "rewards"
     HUMAN_INTERVENTIONS = "human_interventions"
+    # The server reports the image sizes a policy wants to clients that ask, and accepts any size for those policies.
+    POLICY_IMAGE_RESOLUTIONS = "policy_image_resolutions"
 
 
 def _normalize_server_features(features: Iterable[str | ServerFeature]) -> tuple[str, ...]:
@@ -101,6 +109,26 @@ def _parse_optional_image_resolution(raw: Any) -> tuple[int, int] | None:
     height, width = int(raw[0]), int(raw[1])
     assert height > 0 and width > 0, f"{IMAGE_RESOLUTION_KEY} dims must be positive, got {(height, width)}"
     return height, width
+
+
+def parse_image_resolutions(raw: Any, *, camera_names: Iterable[str]) -> ImageResolutions:
+    """Parse a camera name to `[height, width]` mapping. Cameras may be omitted, but unknown ones are rejected."""
+    assert isinstance(raw, Mapping) and raw, f"{IMAGE_RESOLUTIONS_KEY} must be a non-empty mapping, got {raw!r}"
+    known = frozenset(camera_names)
+    resolutions: ImageResolutions = {}
+    for camera, size in raw.items():
+        assert camera in known, (
+            f"{IMAGE_RESOLUTIONS_KEY} has unknown camera {camera!r}, expected one of {sorted(known)}"
+        )
+        assert isinstance(size, (list, tuple)) and len(size) == 2, (
+            f"{IMAGE_RESOLUTIONS_KEY}[{camera!r}] must be [height, width], got {size!r}"
+        )
+        height, width = size
+        assert type(height) is int and type(width) is int and height > 0 and width > 0, (
+            f"{IMAGE_RESOLUTIONS_KEY}[{camera!r}] dims must be positive ints, got {size!r}"
+        )
+        resolutions[camera] = (height, width)
+    return resolutions
 
 
 @dataclass(frozen=True)
@@ -189,6 +217,7 @@ def make_server_handshake(
 
 
 __all__ = [
+    "ACCEPTS_IMAGE_RESOLUTIONS_KEY",
     "ACTION_KEY",
     "ACTION_PREFIX_KEY",
     "ACTION_SPACE_KEY",
@@ -205,7 +234,9 @@ __all__ = [
     "ERROR_KEY",
     "FloatArray",
     "IMAGE_RESOLUTION_KEY",
+    "IMAGE_RESOLUTIONS_KEY",
     "ImageArray",
+    "ImageResolutions",
     "INFERENCE_TIME_KEY",
     "InferenceMetadataValue",
     "JOINT_STATE_KEY",
@@ -238,4 +269,5 @@ __all__ = [
     "ServerFeature",
     "ServerHandshake",
     "make_server_handshake",
+    "parse_image_resolutions",
 ]

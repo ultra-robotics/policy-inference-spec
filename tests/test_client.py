@@ -74,15 +74,7 @@ def _server_handshake_payload(*, rewards_enabled: bool = False) -> dict[str, Any
     features = (ServerFeature.REWARDS,) if rewards_enabled else ()
     return server_handshake_for_hardware_model(
         DEFAULT_HARDWARE_MODEL,
-        include_image_resolution=False,
         server_features=features,
-    ).to_payload()
-
-
-def _server_handshake_payload_with_resolution() -> dict[str, Any]:
-    return server_handshake_for_hardware_model(
-        DEFAULT_HARDWARE_MODEL,
-        include_image_resolution=True,
     ).to_payload()
 
 
@@ -513,7 +505,7 @@ async def test_predict_preserves_optional_action_prefix_and_prefix_change_start(
 
 @pytest.mark.asyncio
 async def test_predict_jpeg_encodes_ndarray_images_without_resizing() -> None:
-    cfg = serialize_to_msgpack(_server_handshake_payload_with_resolution())
+    cfg = serialize_to_msgpack(_server_handshake_payload())
     resp = serialize_to_msgpack(
         {
             ACTION_KEY: np.zeros((1, DEFAULT_HARDWARE_MODEL.action_dim), dtype=np.float32),

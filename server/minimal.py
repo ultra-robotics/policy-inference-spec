@@ -20,11 +20,13 @@ from policy_inference_spec.hardware_model import (
     validate_wire_inference_response,
 )
 from policy_inference_spec.protocol import (
+    ACCEPTS_IMAGE_RESOLUTIONS_KEY,
     ACTION_KEY,
     DEFAULT_INFERENCE_SERVER_PORT,
     ENDPOINT_DONE,
     ENDPOINT_KEY,
     ENDPOINT_TELEMETRY,
+    IMAGE_RESOLUTIONS_KEY,
     INFERENCE_TIME_KEY,
     JOINT_STATE_KEY,
     MODEL_ID_KEY,
@@ -40,7 +42,9 @@ from policy_inference_spec.protocol import (
 DEFAULT_ACTION_HORIZON = 4
 DEFAULT_REPLAY_ACTION_HORIZON = 50
 EXAMPLE_POLICY_ID = "example-linear"
-EXAMPLE_IMAGE_RESOLUTION = DEFAULT_HARDWARE_MODEL.image_resolution
+EXAMPLE_IMAGE_RESOLUTIONS = {
+    camera: DEFAULT_HARDWARE_MODEL.image_resolution for camera in DEFAULT_HARDWARE_MODEL.cameras
+}
 EXAMPLE_ACTION_DIM = DEFAULT_HARDWARE_MODEL.action_dim
 LOGGER = logging.getLogger(__name__)
 
@@ -64,12 +68,9 @@ class ExampleLinearPolicy(torch.nn.Module):
 EXAMPLE_POLICY = ExampleLinearPolicy()
 
 
-def server_handshake_config(
-    *, server_features: Iterable[str | ServerFeature] = ()
-) -> ServerHandshake:
+def server_handshake_config(*, server_features: Iterable[str | ServerFeature] = ()) -> ServerHandshake:
     return server_handshake_for_hardware_model(
         DEFAULT_HARDWARE_MODEL,
-        include_image_resolution=True,
         server_features=server_features,
     )
 
@@ -92,18 +93,21 @@ def _inference_response(
     frame: dict[str, Any],
     *,
     action_horizon: int = DEFAULT_ACTION_HORIZON,
+    include_image_resolutions: bool = False,
 ) -> dict[str, Any]:
     joint_position = frame[JOINT_STATE_KEY]
     assert isinstance(joint_position, np.ndarray), type(joint_position)
     started_ns = time.perf_counter_ns()
     actions = example_policy_actions(joint_position, horizon=action_horizon)
     inference_time_ms = (time.perf_counter_ns() - started_ns) / 1e6
-    resp = {
+    resp: dict[str, Any] = {
         ACTION_KEY: actions,
         INFERENCE_TIME_KEY: inference_time_ms,
         POLICY_ID_KEY: EXAMPLE_POLICY_ID,
         Q_VALUE_KEY: 0.0,
     }
+    if include_image_resolutions:
+        resp[IMAGE_RESOLUTIONS_KEY] = {camera: list(size) for camera, size in EXAMPLE_IMAGE_RESOLUTIONS.items()}
     validate_wire_inference_response(resp)
     return resp
 
@@ -124,16 +128,21 @@ async def handle_inference_connection(
             await connection.send(serialize_to_msgpack({"error": "expected dict frame"}))
             continue
         if frame.get(ENDPOINT_KEY) == ENDPOINT_DONE:
-            await connection.send(serialize_to_msgpack({"status": "ok"}))
+            await connection.send(serialize_to_msgpack({STATUS_KEY: "ok"}))
             continue
         if frame.get(ENDPOINT_KEY) == ENDPOINT_TELEMETRY:
-            await connection.send(serialize_to_msgpack({"status": "ok"}))
+            await connection.send(serialize_to_msgpack({STATUS_KEY: "ok"}))
             continue
         validate_wire_inference_request_frame(frame)
         _ = frame[TASK_KEY]
         _ = frame[SUBTASK_KEY]
         _ = frame[MODEL_ID_KEY]
-        resp = _inference_response(frame, action_horizon=action_horizon)
+        resp = _inference_response(
+            frame,
+            action_horizon=action_horizon,
+            include_image_resolutions=cfg.supports(ServerFeature.POLICY_IMAGE_RESOLUTIONS)
+            and frame.get(ACCEPTS_IMAGE_RESOLUTIONS_KEY) is True,
+        )
         await connection.send(serialize_to_msgpack(resp))
 
 
@@ -142,7 +151,8 @@ async def run_example_server(
     host: str = "127.0.0.1",
     port: int = 0,
     action_horizon: int = DEFAULT_ACTION_HORIZON,
-    *, server_features: Iterable[str | ServerFeature] = (ServerFeature.REWARDS,)
+    *,
+    server_features: Iterable[str | ServerFeature] = (ServerFeature.REWARDS,),
 ) -> AsyncIterator[str]:
     async def handler(connection: ServerConnection) -> None:
         await handle_inference_connection(

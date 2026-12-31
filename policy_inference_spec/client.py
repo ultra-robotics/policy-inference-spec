@@ -7,7 +7,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -15,6 +15,8 @@ import numpy as np
 import numpy.typing as npt
 import simplejpeg
 import websockets
+from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import ConnectionClosed
 
 from policy_inference_spec.client_helpers import (
     DEFAULT_PREDICT_URL,
@@ -25,11 +27,13 @@ from policy_inference_spec.client_helpers import (
 )
 from policy_inference_spec.codec import deserialize_from_msgpack, encode_image, serialize_to_msgpack
 from policy_inference_spec.hardware_model import (
+    DEFAULT_HARDWARE_MODEL,
     validate_wire_inference_request_frame,
     validate_wire_inference_response,
     validate_wire_intervention_request_frame,
 )
 from policy_inference_spec.protocol import (
+    ACCEPTS_IMAGE_RESOLUTIONS_KEY,
     ACTION_KEY,
     CHUNK_ID_KEY,
     CLIENT_ID_HEADER,
@@ -38,6 +42,7 @@ from policy_inference_spec.protocol import (
     ENDPOINT_DONE,
     ENDPOINT_INTERVENTION,
     ENDPOINT_KEY,
+    IMAGE_RESOLUTIONS_KEY,
     INFERENCE_TIME_KEY,
     JOINT_STATE_KEY,
     OBSERVATION_HISTORY_KEY,
@@ -50,8 +55,10 @@ from policy_inference_spec.protocol import (
     STATUS_KEY,
     SUBTASK_KEY,
     TASK_KEY,
+    ImageResolutions,
     ServerFeature,
     ServerHandshake,
+    parse_image_resolutions,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -115,6 +122,7 @@ class RemotePolicyClient:
         self.downloading_policy_id: str | None = None
         self._ws: Any = None
         self._server_config: ServerHandshake | None = None
+        self._image_resolutions: dict[str, ImageResolutions] = {}
         self._connected_url: str | None = None
         self._latency_window_started_at_s: float | None = None
         self._latency_total_ms: list[float] = []
@@ -182,7 +190,7 @@ class RemotePolicyClient:
 
     async def _ensure_ws(self) -> None:
         uri = self.predict_url
-        if self._ws is not None and self._connected_url == uri:
+        if self._ws is not None and self._connected_url == uri and not self._socket_closed():
             return
         if self._ws is not None:
             await self._close_ws()
@@ -196,14 +204,18 @@ class RemotePolicyClient:
         self._server_config = ServerHandshake.from_payload(server_config_payload)
         _log_server_config(self._server_config)
 
+    def _socket_closed(self) -> bool:
+        return isinstance(self._ws, ClientConnection) and self._ws.close_code is not None
+
     async def _close_ws(self) -> None:
         self._log_latency_summary(force=True)
         async with self._lock:
-            if self._ws is not None:
-                await self._ws.close()
-                self._ws = None
-        self._server_config = None
-        self._connected_url = None
+            ws, self._ws = self._ws, None
+            self._server_config = None
+            self._image_resolutions.clear()
+            self._connected_url = None
+            if ws is not None:
+                await ws.close()
 
     def _log_latency_summary(self, *, force: bool = False, now_s: float | None = None) -> None:
         if not self._latency_total_ms:
@@ -252,23 +264,34 @@ class RemotePolicyClient:
         self._log_latency_summary(now_s=now_s)
 
     @staticmethod
-    def _close_code(exc: websockets.ConnectionClosedError) -> int | None:
+    def _close_code(exc: ConnectionClosed) -> int | None:
         if exc.rcvd is not None:
             return exc.rcvd.code
         if exc.sent is not None:
             return exc.sent.code
         return None
 
-    async def _raise_if_service_restarted(self, exc: websockets.ConnectionClosedError) -> None:
-        if self._close_code(exc) != 1012:
-            raise exc
+    async def _handle_disconnect(self, exc: ConnectionClosed | OSError) -> NoReturn:
         await self._close_ws()
-        raise InferenceServiceRestartedError("Inference service restarted during prediction") from exc
+        if isinstance(exc, ConnectionClosed) and self._close_code(exc) == 1012:
+            raise InferenceServiceRestartedError("Inference service restarted during prediction") from exc
+        raise exc
 
     async def supports_server_feature(self, feature: str | ServerFeature) -> bool:
         await self._ensure_ws()
         assert self._server_config is not None
         return self._server_config.supports(feature)
+
+    def image_resolutions(self, policy_id: str) -> ImageResolutions | None:
+        """Image sizes the connected server last reported for this policy, or None if it has not reported any.
+
+        Forgotten on disconnect, so callers should connect first, e.g. with `supports_server_feature()`. Cameras
+        missing from the result have no preferred size. The caller resizes; `predict()` sends images as given.
+        """
+        if self._socket_closed():
+            return None
+        resolutions = self._image_resolutions.get(policy_id)
+        return None if resolutions is None else dict(resolutions)
 
     async def predict(
         self,
@@ -288,6 +311,8 @@ class RemotePolicyClient:
             assert self._server_config is not None
             wire_frame = self._encode_wire_frame_images(wire_frame)
             wire_frame[CHUNK_ID_KEY] = chunk_id
+            if self._server_config.supports(ServerFeature.POLICY_IMAGE_RESOLUTIONS):
+                wire_frame[ACCEPTS_IMAGE_RESOLUTIONS_KEY] = True
             if reward is not None:
                 if self._server_config.supports(ServerFeature.REWARDS):
                     wire_frame[REWARD_KEY] = float(reward)
@@ -341,8 +366,8 @@ class RemotePolicyClient:
                 finally:
                     self.downloading_policy_id = None
             end_time_ns = time.monotonic_ns()
-        except websockets.ConnectionClosedError as exc:
-            await self._raise_if_service_restarted(exc)
+        except (ConnectionClosed, OSError) as exc:
+            await self._handle_disconnect(exc)
 
         total_latency_ms = (end_time_ns - start_time_ns) / 1e6
         try:
@@ -358,6 +383,10 @@ class RemotePolicyClient:
             if math.isfinite(infer_raw):
                 server_latency_ms = float(infer_raw)
         policy_id_used = str(result.get("policy_id", ""))
+        if IMAGE_RESOLUTIONS_KEY in result:
+            self._image_resolutions[policy_id_used] = parse_image_resolutions(
+                result[IMAGE_RESOLUTIONS_KEY], camera_names=DEFAULT_HARDWARE_MODEL.cameras
+            )
         rl_enabled_raw = result.get(RL_ENABLED_KEY)
         rl_enabled = bool(rl_enabled_raw) if rl_enabled_raw is not None else None
         q_value_raw = result.get(Q_VALUE_KEY)
@@ -421,8 +450,8 @@ class RemotePolicyClient:
                 assert self._ws is not None
                 await self._ws.send(payload)
                 response_raw = await self._ws.recv()
-        except websockets.ConnectionClosedError as exc:
-            await self._raise_if_service_restarted(exc)
+        except (ConnectionClosed, OSError) as exc:
+            await self._handle_disconnect(exc)
 
         if isinstance(response_raw, str):
             _emit_server_error_verbatim(response_raw)
@@ -449,7 +478,8 @@ class RemotePolicyClient:
                     serialize_to_msgpack({ENDPOINT_KEY: ENDPOINT_DONE, DONE_REASON_KEY: validated_done_reason})
                 )
                 await self._ws.recv()
-        except websockets.ConnectionClosedError as exc:
+        except (ConnectionClosed, OSError) as exc:
+            await self._close_ws()
             LOGGER.warning("Failed to mark episode done; connection closed: %s", exc)
 
 
