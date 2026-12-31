@@ -211,7 +211,7 @@ Unknown handshake keys are ignored. `ServerFeature` values:
 
 Policies can be trained on different image sizes, and the active policy can change without reconnecting, so sizes are sent per policy with each prediction:
 
-1. The server advertises `"policy_image_resolutions"`. This also promises that it accepts any image size and resizes when needed.
+1. The server advertises `"policy_image_resolutions"`. For the policies it reports sizes for, it must accept any image size and resize when needed. Other policies may still require a fixed size.
 2. `RemotePolicyClient.predict()` then sets `accepts_image_resolutions = True` on every inference request.
 3. The server adds `image_resolutions` to the response, next to the `policy_id` it applies to. It must not send this key to a client that did not ask, because older clients reject unknown response keys.
 4. `RemotePolicyClient.image_resolutions(policy_id)` returns the latest sizes, or `None` before the first response for that policy. The caller resizes before calling `predict()`. Sizes are forgotten on disconnect.

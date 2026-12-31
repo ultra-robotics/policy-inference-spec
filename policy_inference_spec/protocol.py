@@ -90,7 +90,7 @@ ProtocolPayload: TypeAlias = dict[str, ProtocolValue]
 class ServerFeature(StrEnum):
     REWARDS = "rewards"
     HUMAN_INTERVENTIONS = "human_interventions"
-    # The server accepts any image size and reports the sizes the policy wants to clients that ask.
+    # The server reports the image sizes a policy wants to clients that ask, and accepts any size for those policies.
     POLICY_IMAGE_RESOLUTIONS = "policy_image_resolutions"
 
 
