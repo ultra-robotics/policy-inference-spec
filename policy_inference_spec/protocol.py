@@ -50,6 +50,7 @@ DONE_REASON_KEY = "done_reason"
 
 # Server handshake keys
 CAMERA_NAMES_KEY = "camera_names"
+IMAGE_RESOLUTION_KEY = "image_resolution"
 ACTION_SPACE_KEY = "action_space"
 NEEDS_WRIST_CAMERA_KEY = "needs_wrist_camera"
 N_EXTERNAL_CAMERAS_KEY = "n_external_cameras"
@@ -100,6 +101,16 @@ def _normalize_server_features(features: Iterable[str | ServerFeature]) -> tuple
     return normalized
 
 
+def _parse_optional_image_resolution(raw: Any) -> tuple[int, int] | None:
+    if raw is None:
+        return None
+    assert isinstance(raw, (list, tuple)) and len(raw) == 2, f"{IMAGE_RESOLUTION_KEY} must be a 2-item list or tuple"
+    assert all(isinstance(dim, (int, float)) for dim in raw), f"{IMAGE_RESOLUTION_KEY} dims must be numeric"
+    height, width = int(raw[0]), int(raw[1])
+    assert height > 0 and width > 0, f"{IMAGE_RESOLUTION_KEY} dims must be positive, got {(height, width)}"
+    return height, width
+
+
 def parse_image_resolutions(raw: Any, *, camera_names: Iterable[str]) -> ImageResolutions:
     """Parse a camera name to `[height, width]` mapping. Cameras may be omitted, but unknown ones are rejected."""
     assert isinstance(raw, Mapping) and raw, f"{IMAGE_RESOLUTIONS_KEY} must be a non-empty mapping, got {raw!r}"
@@ -123,6 +134,7 @@ def parse_image_resolutions(raw: Any, *, camera_names: Iterable[str]) -> ImageRe
 @dataclass(frozen=True)
 class ServerHandshake:
     camera_names: tuple[str, ...]
+    image_resolution: tuple[int, int] | None = None
     action_space: str = "joint_position"
     needs_wrist_camera: bool = True
     n_external_cameras: int = 1
@@ -151,6 +163,8 @@ class ServerHandshake:
             NEEDS_WRIST_CAMERA_KEY: self.needs_wrist_camera,
             N_EXTERNAL_CAMERAS_KEY: self.n_external_cameras,
         }
+        if self.image_resolution is not None:
+            payload[IMAGE_RESOLUTION_KEY] = list(self.image_resolution)
         if self.server_features:
             payload[SERVER_FEATURES_KEY] = list(self.server_features)
         return payload
@@ -161,6 +175,7 @@ class ServerHandshake:
         camera_names_raw = payload.get(CAMERA_NAMES_KEY)
         assert isinstance(camera_names_raw, list), f"{CAMERA_NAMES_KEY} must be list[str]"
         assert all(isinstance(name, str) for name in camera_names_raw), f"{CAMERA_NAMES_KEY} must be list[str]"
+        image_resolution = _parse_optional_image_resolution(payload.get(IMAGE_RESOLUTION_KEY))
         action_space = payload.get(ACTION_SPACE_KEY, "joint_position")
         assert isinstance(action_space, str), f"{ACTION_SPACE_KEY} must be str"
         needs_wrist_camera = payload.get(NEEDS_WRIST_CAMERA_KEY, True)
@@ -174,6 +189,7 @@ class ServerHandshake:
         )
         return cls(
             camera_names=tuple(camera_names_raw),
+            image_resolution=image_resolution,
             action_space=action_space,
             needs_wrist_camera=needs_wrist_camera,
             n_external_cameras=n_external_cameras,
@@ -184,6 +200,7 @@ class ServerHandshake:
 def make_server_handshake(
     *,
     camera_names: Iterable[str],
+    image_resolution: tuple[int, int] | None = None,
     action_space: str = "joint_position",
     needs_wrist_camera: bool = True,
     n_external_cameras: int = 1,
@@ -191,6 +208,7 @@ def make_server_handshake(
 ) -> ServerHandshake:
     return ServerHandshake(
         camera_names=tuple(camera_names),
+        image_resolution=image_resolution,
         action_space=action_space,
         needs_wrist_camera=needs_wrist_camera,
         n_external_cameras=n_external_cameras,
@@ -215,6 +233,7 @@ __all__ = [
     "ENDPOINT_TELEMETRY",
     "ERROR_KEY",
     "FloatArray",
+    "IMAGE_RESOLUTION_KEY",
     "IMAGE_RESOLUTIONS_KEY",
     "ImageArray",
     "ImageResolutions",

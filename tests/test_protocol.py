@@ -122,6 +122,7 @@ def test_encode_image_preserves_original_shape_metadata() -> None:
 def test_server_handshake_round_trip_preserves_server_features() -> None:
     handshake = ServerHandshake(
         camera_names=("images/main_image", "images/left_wrist_image"),
+        image_resolution=(360, 640),
         server_features=(ServerFeature.REWARDS.value,),
     )
 

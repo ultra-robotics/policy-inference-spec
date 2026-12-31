@@ -196,6 +196,7 @@ just -f libs/submodules/policy-inference-spec/policy_inference_spec/Justfile rep
 The server sends the first frame. `ServerHandshake.from_payload()` accepts:
 
 - `camera_names`: required `list[str]`
+- `image_resolution` is the optional legacy `[height, width]` shared by all cameras. `server_handshake_for_hardware_model()` still sends it by default. Pass `include_image_resolution=False` for policies with per-camera sizes.
 - `action_space`: optional `str`, default `"joint_position"`
 - `needs_wrist_camera`: optional `bool`, default `True`
 - `n_external_cameras`: optional `int`, default `1`

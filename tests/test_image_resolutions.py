@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
+from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+from websockets.frames import Close
 
 from policy_inference_spec.client import RemotePolicyClient
 from policy_inference_spec.codec import deserialize_from_msgpack, serialize_to_msgpack
@@ -91,6 +93,32 @@ async def test_client_remembers_sizes_per_policy_until_disconnect() -> None:
         assert deserialize_from_msgpack(call.args[0])[ACCEPTS_IMAGE_RESOLUTIONS_KEY] is True
 
 
+@pytest.mark.parametrize("error", [ConnectionClosedError(None, None), ConnectionClosedOK(Close(1000, ""), None)])
+async def test_disconnect_forgets_sizes_and_renegotiates_on_the_next_request(error: Exception) -> None:
+    first = _socket(_handshake(ServerFeature.POLICY_IMAGE_RESOLUTIONS), _response("a", SIZES))
+    second = _socket(_handshake(), _response("a"))
+    async with RemotePolicyClient("ws://policy.test/ws") as client:
+        with patch("policy_inference_spec.client.websockets.connect", AsyncMock(side_effect=[first, second])):
+            await client.predict(_frame())
+            assert client.image_resolutions("a") == PARSED
+            first.recv.side_effect = error
+            with pytest.raises(type(error)):
+                await client.predict(_frame())
+            assert client.image_resolutions("a") is None
+            await client.predict(_frame())
+            assert ACCEPTS_IMAGE_RESOLUTIONS_KEY not in deserialize_from_msgpack(second.send.await_args.args[0])
+
+
+async def test_idle_client_stops_reporting_sizes_when_the_server_closes() -> None:
+    async with run_example_server(server_features=(ServerFeature.POLICY_IMAGE_RESOLUTIONS,)) as url:
+        client = RemotePolicyClient(url)
+        await client.predict(_frame())
+        assert client.image_resolutions(EXAMPLE_POLICY_ID) == EXAMPLE_IMAGE_RESOLUTIONS
+    await client._ws.wait_closed()
+    assert client.image_resolutions(EXAMPLE_POLICY_ID) is None
+    await client.aclose()
+
+
 async def test_client_does_not_send_flag_to_server_without_the_feature() -> None:
     socket = _socket(_handshake(ServerFeature.REWARDS), _response("a"))
     client = RemotePolicyClient("ws://policy.test/ws")
@@ -141,6 +169,8 @@ def test_request_rejects_non_bool_flag() -> None:
         validate_wire_inference_request_frame({**_frame(), ACCEPTS_IMAGE_RESOLUTIONS_KEY: 1})
 
 
-def test_handshake_ignores_removed_image_resolution_from_older_servers() -> None:
-    payload = _handshake()
-    assert ServerHandshake.from_payload({**payload, "image_resolution": [360, 640]}).to_payload() == payload
+def test_legacy_handshake_can_include_or_omit_a_shared_image_resolution() -> None:
+    payload = server_handshake_for_hardware_model(include_image_resolution=True).to_payload()
+    assert payload["image_resolution"] == [360, 640]
+    assert ServerHandshake.from_payload(payload).image_resolution == (360, 640)
+    assert "image_resolution" not in server_handshake_for_hardware_model(include_image_resolution=False).to_payload()

@@ -68,9 +68,7 @@ class ExampleLinearPolicy(torch.nn.Module):
 EXAMPLE_POLICY = ExampleLinearPolicy()
 
 
-def server_handshake_config(
-    *, server_features: Iterable[str | ServerFeature] = ()
-) -> ServerHandshake:
+def server_handshake_config(*, server_features: Iterable[str | ServerFeature] = ()) -> ServerHandshake:
     return server_handshake_for_hardware_model(
         DEFAULT_HARDWARE_MODEL,
         server_features=server_features,
@@ -102,7 +100,7 @@ def _inference_response(
     started_ns = time.perf_counter_ns()
     actions = example_policy_actions(joint_position, horizon=action_horizon)
     inference_time_ms = (time.perf_counter_ns() - started_ns) / 1e6
-    resp = {
+    resp: dict[str, Any] = {
         ACTION_KEY: actions,
         INFERENCE_TIME_KEY: inference_time_ms,
         POLICY_ID_KEY: EXAMPLE_POLICY_ID,
@@ -130,10 +128,10 @@ async def handle_inference_connection(
             await connection.send(serialize_to_msgpack({"error": "expected dict frame"}))
             continue
         if frame.get(ENDPOINT_KEY) == ENDPOINT_DONE:
-            await connection.send(serialize_to_msgpack({"status": "ok"}))
+            await connection.send(serialize_to_msgpack({STATUS_KEY: "ok"}))
             continue
         if frame.get(ENDPOINT_KEY) == ENDPOINT_TELEMETRY:
-            await connection.send(serialize_to_msgpack({"status": "ok"}))
+            await connection.send(serialize_to_msgpack({STATUS_KEY: "ok"}))
             continue
         validate_wire_inference_request_frame(frame)
         _ = frame[TASK_KEY]
@@ -153,7 +151,8 @@ async def run_example_server(
     host: str = "127.0.0.1",
     port: int = 0,
     action_horizon: int = DEFAULT_ACTION_HORIZON,
-    *, server_features: Iterable[str | ServerFeature] = (ServerFeature.REWARDS,)
+    *,
+    server_features: Iterable[str | ServerFeature] = (ServerFeature.REWARDS,),
 ) -> AsyncIterator[str]:
     async def handler(connection: ServerConnection) -> None:
         await handle_inference_connection(

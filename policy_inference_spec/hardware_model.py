@@ -246,11 +246,13 @@ def validate_observation_history(
 def server_handshake_for_hardware_model(
     hardware_model: str | HardwareModel = DEFAULT_HARDWARE_MODEL,
     *,
+    include_image_resolution: bool = True,
     server_features: Iterable[str | ServerFeature] = (),
 ) -> ServerHandshake:
     hm = HardwareModel(hardware_model)
     return make_server_handshake(
         camera_names=hm.cameras,
+        image_resolution=hm.image_resolution if include_image_resolution else None,
         server_features=server_features,
     )
 
